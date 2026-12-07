@@ -1,4 +1,4 @@
-import webpush from 'web-push'
+import { setVapidDetails, WebPushError } from 'web-push'
 import { env } from '../env.js'
 import { prisma } from './prisma.js'
 import { sendPinnedPush } from './push-transport.js'
@@ -18,7 +18,7 @@ function ensureVapidConfigured(): boolean {
     }
     return false
   }
-  webpush.setVapidDetails(env.VAPID_SUBJECT, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY)
+  setVapidDetails(env.VAPID_SUBJECT, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY)
   vapidConfigured = true
   return true
 }
@@ -69,7 +69,7 @@ export async function sendPushNotification(userId: string, payload: PushPayload)
         )
         pushDeliveryTotal.inc({ outcome: 'sent' })
       } catch (err) {
-        const statusCode = err instanceof webpush.WebPushError ? err.statusCode : undefined
+        const statusCode = err instanceof WebPushError ? err.statusCode : undefined
         if (statusCode === 404 || statusCode === 410) {
           // Routine churn, not a fault — counted separately so it doesn't
           // sit under the failure ratio operators alert on. See metrics.ts.
