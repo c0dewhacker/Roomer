@@ -198,7 +198,7 @@ export interface RecurringBookingRule {
 export type BallotFrequency = 'ONCE' | 'WEEKLY' | 'MONTHLY'
 export type BallotStatus = 'ACTIVE' | 'PAUSED' | 'CANCELLED'
 export type BallotRunStatus = 'OPEN' | 'DRAWN' | 'CANCELLED'
-export type BallotEntryStatus = 'ENTERED' | 'WON' | 'DECLINED' | 'LOST'
+export type BallotEntryStatus = 'ENTERED' | 'WON' | 'DECLINED' | 'LOST' | 'WAITLISTED' | 'REVOKED'
 
 /** A recurring or one-off random-allocation draw for scarce assets — see #159. */
 export interface Ballot {
@@ -249,6 +249,8 @@ export interface BallotEntry {
   status: BallotEntryStatus
   assetId: string | null
   bookingId: string | null
+  waitlistPosition: number | null
+  currentWaitlistPosition?: number | null
   createdAt: string
   run?: BallotRun & { ballot: { id: string; name: string } }
   user?: { id: string; displayName: string; email: string }

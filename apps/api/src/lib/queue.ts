@@ -1076,7 +1076,7 @@ async function processSendNotification(
     if (entry?.asset && entry.booking) {
       const tz = await resolveBuildingTimezone(prisma, entry.asset.floor?.buildingId)
       title = `You won the ${entry.run.ballot.name} ballot — ${entry.asset.name}`
-      body = `You've been randomly assigned ${entry.asset.name} from the ${entry.run.ballot.name} ballot.`
+      body = `You've been assigned ${entry.asset.name} from the ${entry.run.ballot.name} ballot.`
       emailPayload = renderBallotWon(user, entry.run.ballot.name, entry.asset, entry.booking, tz)
       templateVars = {
         userName: user.displayName, userEmail: user.email,
@@ -1090,13 +1090,13 @@ async function processSendNotification(
       where: { id: ballotEntryId },
       include: { run: { include: { ballot: { select: { name: true } } } } },
     })
-    if (entry) {
+    if (entry?.status === 'WAITLISTED') {
       title = `${entry.run.ballot.name} ballot results`
-      body = `You weren't assigned an asset in this round of the ${entry.run.ballot.name} ballot.`
-      emailPayload = renderBallotLost(user, entry.run.ballot.name)
+      body = `You are on the ${entry.run.ballot.name} ballot waitlist at draw priority #${entry.waitlistPosition ?? '?'}.`
+      emailPayload = renderBallotLost(user, entry.run.ballot.name, entry.waitlistPosition)
       templateVars = {
         userName: user.displayName, userEmail: user.email,
-        ballotName: entry.run.ballot.name, appUrl: env.APP_URL,
+        ballotName: entry.run.ballot.name, waitlistPosition: String(entry.waitlistPosition ?? ''), appUrl: env.APP_URL,
       }
     }
   } else if (type === NotificationType.WELCOME) {

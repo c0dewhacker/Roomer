@@ -1016,11 +1016,11 @@ export function renderBallotWon(
   slot: Pick<Booking, 'startsAt' | 'endsAt'>,
   timeZone = 'UTC',
 ): { subject: string; html: string; text: string } {
-  const subject = `You won the ${ballotName} ballot — ${asset.name}`
+  const subject = `You have a place in the ${ballotName} ballot — ${asset.name}`
   const html = baseHtml(
     subject,
-    `<h1>You won!</h1>
-     <p>Hi ${escapeHtml(user.displayName)}, you've been randomly assigned <strong>${escapeHtml(asset.name)}</strong> from the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
+    `<h1>You have a place!</h1>
+     <p>Hi ${escapeHtml(user.displayName)}, you've been assigned <strong>${escapeHtml(asset.name)}</strong> from the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
      <div class="detail">
        <dl>
          <dt>Asset</dt><dd>${escapeHtml(asset.name)}</dd>
@@ -1028,24 +1028,26 @@ export function renderBallotWon(
          <dt>To</dt><dd>${formatDate(slot.endsAt, timeZone)}</dd>
        </dl>
      </div>
-     <p>This is now a confirmed booking on your account — if you don't want it, you can decline it from the Ballots page, which gives it to someone else who entered.</p>
+     <p>This is now a confirmed booking on your account — if you don't want it, you can give up your place from the Ballots page, which offers it to the next eligible waitlisted entrant.</p>
      <a href="${env.APP_URL}/bookings" class="btn">View My Bookings</a>`,
   )
-  const text = `Hi ${user.displayName},\n\nYou've been randomly assigned ${asset.name} from the ${ballotName} ballot.\nFrom: ${formatDate(slot.startsAt, timeZone)}\nTo: ${formatDate(slot.endsAt, timeZone)}\n\nThis is now a confirmed booking — if you don't want it, decline it from the Ballots page.\n\nView: ${env.APP_URL}/bookings`
+  const text = `Hi ${user.displayName},\n\nYou've been assigned ${asset.name} from the ${ballotName} ballot.\nFrom: ${formatDate(slot.startsAt, timeZone)}\nTo: ${formatDate(slot.endsAt, timeZone)}\n\nThis is now a confirmed booking — if you don't want it, give up your place from the Ballots page.\n\nView: ${env.APP_URL}/bookings`
   return { subject, html, text }
 }
 
 export function renderBallotLost(
   user: Pick<User, 'displayName'>,
   ballotName: string,
+  waitlistPosition: number | null = null,
 ): { subject: string; html: string; text: string } {
-  const subject = `${ballotName} ballot results`
+  const subject = `You're on the ${ballotName} ballot waitlist`
+  const position = waitlistPosition === null ? '' : ` at draw priority #${waitlistPosition}`
   const html = baseHtml(
     subject,
-    `<h1>Ballot results</h1>
-     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot — there were more entrants than available spots.</p>
+    `<h1>You're on the waitlist</h1>
+     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot. You are on the waitlist${position}. If a winner gives up their place, it will be offered in draw priority order.</p>
      <a href="${env.APP_URL}/ballots" class="btn">View Ballots</a>`,
   )
-  const text = `Hi ${user.displayName},\n\nYou weren't assigned an asset in this round of the ${ballotName} ballot — there were more entrants than available spots.\n\nView: ${env.APP_URL}/ballots`
+  const text = `Hi ${user.displayName},\n\nYou are on the ${ballotName} ballot waitlist${position}. If a winner gives up their place, it will be offered in draw priority order.\n\nView: ${env.APP_URL}/ballots`
   return { subject, html, text }
 }

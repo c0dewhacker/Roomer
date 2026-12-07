@@ -17,6 +17,7 @@ import { sendEmail, renderGuestBookingCancelled } from '../lib/mailer.js'
 import { assertBookable, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
 import { resolveBuildingTimezone, localDateStr, zonedWallClockToUtc } from '../lib/timezone.js'
 import { recordAuditLog } from '../lib/audit.js'
+import { declineBallotEntry } from '../lib/ballot.js'
 import { z } from 'zod'
 
 const reportQuerySchema = z.object({
@@ -719,6 +720,16 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // uniformly regardless of which status was cancelled.
     if (booking.status !== 'CONFIRMED' && booking.status !== 'PENDING_APPROVAL') {
       return reply.status(409).send({ error: { message: 'Booking is not active', code: 'BOOKING_NOT_ACTIVE' } })
+    }
+
+    // A ballot winner's booking can also be cancelled from the ordinary
+    // Bookings page. Route it through the ballot handoff so the waitlist gets
+    // the freed place instead of the ordinary asset queue taking it first.
+    const ballotEntry = await prisma.ballotEntry.findUnique({ where: { bookingId: id }, select: { id: true, status: true } })
+    if (ballotEntry?.status === 'WON') {
+      const outcome = await declineBallotEntry(ballotEntry.id, request.user.id, !isSelf)
+      if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+      return reply.status(200).send({ data: { ok: true } })
     }
 
     // Cancel the booking. Claimed atomically (updateMany + status guard),

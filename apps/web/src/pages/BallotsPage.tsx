@@ -20,10 +20,12 @@ const ENTRY_STATUS_LABEL: Record<BallotEntryStatus, string> = {
   WON: 'Won',
   DECLINED: 'Declined',
   LOST: 'Not selected',
+  WAITLISTED: 'Waitlisted',
+  REVOKED: 'Revoked',
 }
 
 const ENTRY_STATUS_VARIANT: Record<BallotEntryStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  ENTERED: 'outline', WON: 'default', DECLINED: 'destructive', LOST: 'secondary',
+  ENTERED: 'outline', WON: 'default', DECLINED: 'destructive', LOST: 'secondary', WAITLISTED: 'secondary', REVOKED: 'destructive',
 }
 
 // slotStartsAt/slotEndsAt are date-only fields (UTC midnight of the day
@@ -113,7 +115,9 @@ function MyEntriesTab() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-medium">{e.run?.ballot?.name}</span>
-                <Badge variant={ENTRY_STATUS_VARIANT[e.status]} className="text-xs">{ENTRY_STATUS_LABEL[e.status]}</Badge>
+                <Badge variant={ENTRY_STATUS_VARIANT[e.status]} className="text-xs">
+                  {ENTRY_STATUS_LABEL[e.status]}{e.status === 'WAITLISTED' && e.currentWaitlistPosition ? ` · #${e.currentWaitlistPosition}` : ''}
+                </Badge>
               </div>
               {e.status === 'WON' && e.asset && e.booking && (
                 <p className="text-sm text-muted-foreground mt-1">
@@ -125,14 +129,14 @@ function MyEntriesTab() {
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button size="sm" variant="outline" disabled={decline.isPending} className="shrink-0">
-                    <XCircle className="h-3.5 w-3.5 mr-1" /> Decline
+                    <XCircle className="h-3.5 w-3.5 mr-1" /> Give up place
                   </Button>
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
-                    <AlertDialogTitle>Decline this assignment?</AlertDialogTitle>
+                    <AlertDialogTitle>Give up this ballot place?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Your {e.asset?.name} booking will be cancelled and offered to another entrant in this ballot. This cannot be undone.
+                      Your {e.asset?.name} booking will be cancelled and offered to the next eligible person on the waitlist. This cannot be undone.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -141,7 +145,7 @@ function MyEntriesTab() {
                       className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                       onClick={() => decline.mutate(e.id)}
                     >
-                      Decline
+                      Give up place
                     </AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>

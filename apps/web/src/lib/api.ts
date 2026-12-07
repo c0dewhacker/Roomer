@@ -1033,6 +1033,8 @@ export const ballotsApi = {
   withdraw: (runId: string) => api.delete<{ data: { ok: true } }>(`/ballots/runs/${runId}/enter`),
   myEntries: () => api.get<{ data: BallotEntry[] }>('/ballots/my-entries'),
   decline: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/decline`, {}),
+  revoke: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/revoke`, {}),
+  promote: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/promote`, {}),
 }
 
 export const auditLogApi = {

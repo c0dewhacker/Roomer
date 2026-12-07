@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import {
   useBallots, useBallotRuns, useBallotRunDetail,
   useCreateBallot, useUpdateBallot, useDeleteBallot, useTriggerBallotRun, useForceDraw,
+  useRevokeBallotEntry, usePromoteBallotEntry,
 } from '@/hooks/useBallots'
 import type { CreateBallotBody } from '@/lib/api'
 import { Card, CardContent } from '@/components/ui/card'
@@ -32,7 +33,7 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   ACTIVE: 'default', PAUSED: 'secondary', CANCELLED: 'destructive',
   OPEN: 'default', DRAWN: 'secondary',
-  ENTERED: 'outline', WON: 'default', DECLINED: 'destructive', LOST: 'secondary',
+  ENTERED: 'outline', WON: 'default', DECLINED: 'destructive', LOST: 'secondary', WAITLISTED: 'secondary', REVOKED: 'destructive',
 }
 
 const emptyForm: CreateBallotBody = {
@@ -348,6 +349,8 @@ function CreateBallotDialog({ open, onClose }: { open: boolean; onClose: () => v
 
 function RunResultsDialog({ runId, onClose }: { runId: string | null; onClose: () => void }) {
   const { data: run, isLoading } = useBallotRunDetail(runId ?? undefined)
+  const revoke = useRevokeBallotEntry()
+  const promote = usePromoteBallotEntry()
 
   return (
     <Dialog open={!!runId} onOpenChange={(o) => !o && onClose()}>
@@ -359,6 +362,11 @@ function RunResultsDialog({ runId, onClose }: { runId: string | null; onClose: (
               {run.poolSize} eligible asset{run.poolSize === 1 ? '' : 's'} · {run.entries?.length ?? 0} entrant{run.entries?.length === 1 ? '' : 's'}
               {run.status === 'OPEN' && ' · not yet drawn'}
             </div>
+            {run.status === 'DRAWN' && (
+              <p className="text-xs text-muted-foreground">
+                Revoking a winner offers their place in waitlist order. Promote assigns a selected entrant to any currently free eligible asset.
+              </p>
+            )}
             <div className="space-y-2">
               {(run.entries ?? []).map((e) => (
                 <div key={e.id} className="flex items-center justify-between gap-2 rounded-md border p-2 text-sm">
@@ -366,7 +374,37 @@ function RunResultsDialog({ runId, onClose }: { runId: string | null; onClose: (
                     <p className="font-medium truncate">{e.user?.displayName}</p>
                     {e.asset && <p className="text-xs text-muted-foreground truncate">{e.asset.name}</p>}
                   </div>
-                  <Badge variant={STATUS_VARIANT[e.status]} className="shrink-0 text-xs">{e.status}</Badge>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Badge variant={STATUS_VARIANT[e.status]} className="text-xs">
+                      {e.status === 'WAITLISTED' ? `Waitlist #${e.currentWaitlistPosition ?? '?'}` : e.status}
+                    </Badge>
+                    {e.status === 'WAITLISTED' && (
+                      <Button size="sm" variant="outline" disabled={promote.isPending} onClick={() => promote.mutate(e.id)}>
+                        Promote
+                      </Button>
+                    )}
+                    {(e.status === 'WON' || e.status === 'WAITLISTED') && (
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={revoke.isPending}>Revoke</Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Revoke {e.user?.displayName}'s entry?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              {e.status === 'WON'
+                                ? 'Their confirmed booking will be cancelled and the place offered to the next eligible waitlisted entrant.'
+                                : 'They will be removed from this run’s waitlist.'}
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Keep entry</AlertDialogCancel>
+                            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => revoke.mutate(e.id)}>Revoke</AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    )}
+                  </div>
                 </div>
               ))}
               {(run.entries ?? []).length === 0 && (

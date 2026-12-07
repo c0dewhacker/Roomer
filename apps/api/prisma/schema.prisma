@@ -106,6 +106,8 @@ enum BallotEntryStatus {
   WON
   DECLINED
   LOST
+  WAITLISTED
+  REVOKED
 }
 
 /// Whether a user's weighted-ballot consecutive-loss streak (see
@@ -1060,10 +1062,9 @@ model BallotRun {
 }
 
 /// One user's opt-in entry for one BallotRun. WON/assetId/bookingId are set
-/// by the draw; a declined WON entry moves to DECLINED and (per #159's
-/// confirmed design) triggers a mini re-draw among that run's LOST entries
-/// for the freed asset, rather than reopening registration or leaving the
-/// slot unfilled.
+/// by the draw or a promotion. Unsuccessful entrants retain their draw order
+/// as WAITLISTED entries; a declined or revoked winner's freed asset goes to
+/// the first eligible person in that order.
 model BallotEntry {
   id        String            @id @default(cuid())
   runId     String
@@ -1071,6 +1072,8 @@ model BallotEntry {
   status    BallotEntryStatus @default(ENTERED)
   assetId   String?
   bookingId String?           @unique
+  /// Fixed priority from the original draw. Gaps remain after promotions or revocations.
+  waitlistPosition Int?
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
 
@@ -1082,6 +1085,7 @@ model BallotEntry {
   @@unique([runId, userId])
   @@index([userId])
   @@index([assetId])
+  @@index([runId, status, waitlistPosition])
 }
 
 /// Per-user, per-ballot consecutive-loss streak — used only when

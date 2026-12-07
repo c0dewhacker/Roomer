@@ -165,3 +165,29 @@ export function useDeclineBallotEntry() {
     onError: (err: Error) => toast.error(err.message),
   })
 }
+
+export function useRevokeBallotEntry() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (entryId: string) => ballotsApi.revoke(entryId),
+    onSuccess: () => {
+      toast.success('Entry revoked')
+      qc.invalidateQueries({ queryKey: ['ballots'] })
+      qc.invalidateQueries({ queryKey: ['bookings'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function usePromoteBallotEntry() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (entryId: string) => ballotsApi.promote(entryId),
+    onSuccess: () => {
+      toast.success('Entrant promoted')
+      qc.invalidateQueries({ queryKey: ['ballots'] })
+      qc.invalidateQueries({ queryKey: ['bookings'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}

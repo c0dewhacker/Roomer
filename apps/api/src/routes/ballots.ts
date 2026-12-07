@@ -4,7 +4,7 @@ import { createBallotSchema, updateBallotSchema, GlobalRole } from '@roomer/shar
 import { requireAuth } from '../middleware/requireAuth.js'
 import { getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
 import { checkGroupAccess } from './groups.js'
-import { ensureNextBallotRun, runDrawForRun, declineBallotEntry, resolveBallotAssetPool } from '../lib/ballot.js'
+import { ensureNextBallotRun, runDrawForRun, declineBallotEntry, revokeWaitlistedEntry, promoteWaitlistedEntry, resolveBallotAssetPool } from '../lib/ballot.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { resolveBuildingTimezone } from '../lib/timezone.js'
 
@@ -257,7 +257,7 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
             user: { select: { id: true, displayName: true, email: true } },
             asset: { select: { id: true, name: true } },
           },
-          orderBy: { createdAt: 'asc' },
+          orderBy: [{ waitlistPosition: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         },
       },
     })
@@ -267,7 +267,12 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
     }
     const poolSize = (await resolveBallotAssetPool(run.ballot)).length
-    return reply.status(200).send({ data: { ...run, poolSize } })
+    let waitlistPosition = 0
+    const entries = run.entries.map((entry) => ({
+      ...entry,
+      currentWaitlistPosition: entry.status === 'WAITLISTED' ? ++waitlistPosition : null,
+    }))
+    return reply.status(200).send({ data: { ...run, entries, poolSize } })
   })
 
   // POST /ballots/runs/:runId/draw — force the draw now, ahead of registrationClosesAt
@@ -283,6 +288,36 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(409).send({ error: { message: 'This run has already been drawn or cancelled', code: 'RUN_NOT_OPEN' } })
     }
     await runDrawForRun(runId, request.user.id)
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  // Admin controls for a drawn run. A winner's revocation releases their
+  // booking and automatically offers the place to the next eligible entrant.
+  fastify.post('/entries/:id/revoke', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
+    if (!entry) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
+    const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, entry.run.ballot.buildingIds, entry.run.ballot.floorIds, entry.run.ballot.scopeAllBuildings))) {
+      return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
+    }
+    const outcome = entry.status === 'WON'
+      ? await declineBallotEntry(id, request.user.id, true)
+      : await revokeWaitlistedEntry(id, request.user.id)
+    if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.post('/entries/:id/promote', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
+    if (!entry) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
+    const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, entry.run.ballot.buildingIds, entry.run.ballot.floorIds, entry.run.ballot.scopeAllBuildings))) {
+      return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
+    }
+    const outcome = await promoteWaitlistedEntry(id, request.user.id)
+    if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
     return reply.status(200).send({ data: { ok: true } })
   })
 
@@ -389,6 +424,19 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       },
       orderBy: { createdAt: 'desc' },
     })
+    const waitlistedRunIds = [...new Set(entries.filter((e) => e.status === 'WAITLISTED').map((e) => e.runId))]
+    const activeWaitlist = waitlistedRunIds.length === 0 ? [] : await prisma.ballotEntry.findMany({
+      where: { runId: { in: waitlistedRunIds }, status: 'WAITLISTED' },
+      select: { id: true, runId: true },
+      orderBy: [{ runId: 'asc' }, { waitlistPosition: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    })
+    const positions = new Map<string, number>()
+    const counts = new Map<string, number>()
+    for (const entry of activeWaitlist) {
+      const position = (counts.get(entry.runId) ?? 0) + 1
+      counts.set(entry.runId, position)
+      positions.set(entry.id, position)
+    }
     // A won entry's booking is a real, timezone-resolved instant (unlike
     // slotStartsAt/slotEndsAt below, which are date-only) — attach the same
     // resolvedTimezone every other booking listing exposes (see GET / and
@@ -401,10 +449,10 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return tzCache.get(key)!
     }
     const withTz = await Promise.all(entries.map(async (e) => {
-      if (!e.booking) return e
+      if (!e.booking) return { ...e, currentWaitlistPosition: positions.get(e.id) ?? null }
       const resolvedTimezone = await resolveTz(e.booking.asset?.floor?.buildingId)
       const { asset: _bookingAsset, ...booking } = e.booking
-      return { ...e, booking: { ...booking, resolvedTimezone } }
+      return { ...e, currentWaitlistPosition: positions.get(e.id) ?? null, booking: { ...booking, resolvedTimezone } }
     }))
     return reply.status(200).send({ data: withTz })
   })

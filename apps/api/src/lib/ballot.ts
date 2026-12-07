@@ -203,8 +203,8 @@ async function tryAssign(
  * Runs the draw for one BallotRun: every ENTERED entry is matched, in
  * random order, against the ballot's asset pool (also access-rechecked —
  * time may have passed since the user entered). Winners get a real
- * CONFIRMED booking + BALLOT_WON notification; everyone left over is marked
- * LOST and notified so they know to fall back to normal booking/queueing.
+ * CONFIRMED booking + BALLOT_WON notification; everyone left over joins a
+ * waitlist in the same weighted draw order and is notified of their position.
  * Safe to call more than once for the same run (only OPEN runs are drawn;
  * calling it again on an already-DRAWN run is a no-op).
  */
@@ -272,6 +272,7 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
 
   let wonCount = 0
   let lostCount = 0
+  let waitlistPosition = 0
   for (const entry of shuffledEntries) {
     // Re-check access — the user's group/role access may have changed
     // between entering and the draw closing.
@@ -302,7 +303,7 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
           // cancel it rather than leaving a stray CONFIRMED booking nobody's
           // entry references. `assigned` stays null and the asset stays in
           // the pool (never spliced out below): this entrant's own entry is
-          // gone, so the "mark LOST" fallback after this loop safely no-ops
+          // gone, so the waitlist fallback after this loop safely no-ops
           // too (guarded the same way, see below) rather than counting a
           // withdrawn entrant as having lost, and the asset they would have
           // won is still free for the next entrant in this same draw.
@@ -336,8 +337,9 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
       // A count of 0 here means the entrant withdrew before ever being
       // reached for a candidate asset; correctly skip the notification and
       // streak increment for someone who's no longer actually entered.
-      const claimed = await prisma.ballotEntry.updateMany({ where: { id: entry.id, status: 'ENTERED' }, data: { status: 'LOST' } })
+      const claimed = await prisma.ballotEntry.updateMany({ where: { id: entry.id, status: 'ENTERED' }, data: { status: 'WAITLISTED', waitlistPosition: waitlistPosition + 1 } })
       if (claimed.count > 0) {
+        waitlistPosition++
         await enqueueNotification({ type: NotificationType.BALLOT_LOST, userId: entry.userId, ballotEntryId: entry.id })
         if (weightingEnabled) await incrementBallotStreak(entry.userId, run.ballotId, org!.ballotWeightScope)
         lostCount++
@@ -361,15 +363,11 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
 }
 
 /**
- * Declines a WON entry: releases its booking (same cancel + queue-promote +
- * floor-fanout steps as any other booking cancellation) and, per #159's
- * confirmed design, re-draws the freed asset among that run's LOST entries
- * rather than just releasing it — a mini re-draw scoped to the existing
- * entrant pool, not a fresh registration window. If no LOST entries remain
- * (or none can actually take it), the asset is simply released to normal
- * booking/queueing, same as any other cancellation.
+ * Releases a WON entry and offers its asset to the first eligible person in
+ * the original draw's waitlist order. Admin revocation uses the same path.
+ * If no waitlisted entrant can take it, normal booking/queueing resumes.
  */
-export async function declineBallotEntry(entryId: string, userId: string): Promise<
+export async function declineBallotEntry(entryId: string, userId: string, admin = false): Promise<
   | { ok: true }
   | { ok: false; status: number; code: string; message: string }
 > {
@@ -378,7 +376,7 @@ export async function declineBallotEntry(entryId: string, userId: string): Promi
     include: { booking: true, run: { include: { ballot: true } } },
   })
   if (!entry) return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Entry not found' }
-  if (entry.userId !== userId) return { ok: false, status: 403, code: 'FORBIDDEN', message: 'Not your entry' }
+  if (!admin && entry.userId !== userId) return { ok: false, status: 403, code: 'FORBIDDEN', message: 'Not your entry' }
   if (entry.status !== 'WON' || !entry.booking || !entry.assetId) {
     return { ok: false, status: 409, code: 'NOT_WON', message: 'This entry has no active assignment to decline' }
   }
@@ -391,7 +389,7 @@ export async function declineBallotEntry(entryId: string, userId: string): Promi
   // with no lock, so a double-click (or a client retry) sending two
   // concurrent decline requests would otherwise both pass that check, both
   // "succeed" here (an unconditional update is idempotent, so neither
-  // errors), and both go on to run the redraw-and-promote logic below for
+  // errors), and both go on to run the waitlist promotion below for
   // what both requests believe is the same just-freed slot — the second
   // one's promoteNextQueueEntry call would hand the desk to a SECOND,
   // different queue entrant for a slot that was already freed and promoted
@@ -404,7 +402,7 @@ export async function declineBallotEntry(entryId: string, userId: string): Promi
   // claim forces both updateMany calls to roll back together.
   const claimed = await prisma.$transaction(async (tx) => {
     const bookingClaimed = await tx.booking.updateMany({ where: { id: booking.id, status: 'CONFIRMED' }, data: { status: 'CANCELLED' } })
-    const entryClaimed = await tx.ballotEntry.updateMany({ where: { id: entry.id, status: 'WON' }, data: { status: 'DECLINED' } })
+    const entryClaimed = await tx.ballotEntry.updateMany({ where: { id: entry.id, status: 'WON' }, data: { status: admin ? 'REVOKED' : 'DECLINED' } })
     if (bookingClaimed.count === 0 || entryClaimed.count === 0) {
       throw new BallotClaimLostError()
     }
@@ -419,63 +417,74 @@ export async function declineBallotEntry(entryId: string, userId: string): Promi
   dispatchWebhook('booking.cancelled', { id: booking.id, userId: entry.userId, assetId }).catch(() => {})
   await recordAuditLog(prisma, {
     actorId: userId,
-    action: 'ballot_entry.declined',
+    action: admin ? 'ballot_entry.revoked' : 'ballot_entry.declined',
     resourceType: 'BallotEntry',
     resourceId: entryId,
     before: { status: 'WON', assetId, bookingId: booking.id },
-    after: { status: 'DECLINED' },
+    after: { status: admin ? 'REVOKED' : 'DECLINED' },
   })
+  if (admin) {
+    await enqueueNotification({ type: NotificationType.BOOKING_CANCELLED_BY_ADMIN, userId: entry.userId, bookingId: booking.id })
+  }
 
-  // Re-draw among this run's LOST entries for the freed asset.
-  const losers = shuffle(
-    await prisma.ballotEntry.findMany({ where: { runId: entry.runId, status: 'LOST' } }),
-  )
+  // Offer the exact freed asset in the original draw's waitlist order.
+  const waitlisted = await prisma.ballotEntry.findMany({
+    where: { runId: entry.runId, status: 'WAITLISTED' },
+    orderBy: [{ waitlistPosition: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  })
   const asset = await prisma.asset.findUnique({ where: { id: assetId }, select: { id: true, floorId: true, floor: { select: { buildingId: true } } } })
 
-  let redrawn = false
-  if (asset?.floorId && asset.floor) {
-    for (const loser of losers) {
-      const hasAccess = await checkGroupAccess(loser.userId, asset.floor.buildingId, asset.floorId)
+  let promoted = false
+  if (asset?.floorId && asset.floor && booking.endsAt > new Date()) {
+    for (const candidate of waitlisted) {
+      const hasAccess = await checkGroupAccess(candidate.userId, asset.floor.buildingId, asset.floorId)
       if (!hasAccess) continue
       const result = await tryAssign(
-        loser.userId,
+        candidate.userId,
         { id: asset.id, floorId: asset.floorId, buildingId: asset.floor.buildingId },
         entry.run,
         entry.run.ballot,
       )
       if (result) {
-        // Atomically claim this loser's entry (LOST -> WON) rather than an
+        // Atomically claim this entry (WAITLISTED -> WON) rather than an
         // unconditional update — two declines on the same run racing to
-        // re-draw could otherwise both pick the same LOST user for their
+        // promote could otherwise both pick the same person for their
         // own (different) freed asset, since ballotEntry is unique per
         // (runId, userId): the second update would silently overwrite the
         // first, leaving that user with two real overlapping bookings but
         // only one of them reflected in their ballot entry. The `count`
         // check below means only the decline that gets here first for this
-        // specific loser actually wins the claim; the other continues to
+        // specific entrant actually wins the claim; the other continues to
         // its next candidate.
         const claimed = await prisma.ballotEntry.updateMany({
-          where: { id: loser.id, status: 'LOST' },
+          where: { id: candidate.id, status: 'WAITLISTED' },
           data: { status: 'WON', assetId: asset.id, bookingId: result.bookingId },
         })
         if (claimed.count === 0) {
           // Lost the race for this candidate — the booking we just created
           // for them is now orphaned from ballot bookkeeping; cancel it
-          // and fall through to try the next loser instead of leaving a
+          // and fall through to try the next entrant instead of leaving a
           // stray confirmed booking nobody's entry points to.
           await prisma.booking.update({ where: { id: result.bookingId }, data: { status: 'CANCELLED' } })
           continue
         }
-        dispatchWebhook('booking.created', { id: result.bookingId, userId: loser.userId, assetId: asset.id, startsAt: result.startsAt, endsAt: result.endsAt }).catch(() => {})
-        await enqueueNotification({ type: NotificationType.BALLOT_WON, userId: loser.userId, ballotEntryId: loser.id })
-        redrawn = true
+        dispatchWebhook('booking.created', { id: result.bookingId, userId: candidate.userId, assetId: asset.id, startsAt: result.startsAt, endsAt: result.endsAt }).catch(() => {})
+        await enqueueNotification({ type: NotificationType.BALLOT_WON, userId: candidate.userId, ballotEntryId: candidate.id })
+        const org = await prisma.organisation.findFirst({ select: { ballotWeightingEnabled: true, ballotWeightScope: true } })
+        if (org?.ballotWeightingEnabled) await resetBallotStreak(candidate.userId, entry.run.ballotId, org.ballotWeightScope)
+        await recordAuditLog(prisma, {
+          actorId: userId, action: 'ballot_entry.promoted', resourceType: 'BallotEntry', resourceId: candidate.id,
+          before: { status: 'WAITLISTED', waitlistPosition: candidate.waitlistPosition },
+          after: { status: 'WON', assetId: asset.id, bookingId: result.bookingId },
+        })
+        promoted = true
         break
       }
     }
   }
 
-  if (!redrawn) {
-    // Nobody left to re-draw to (or the asset genuinely can't be
+  if (!promoted) {
+    // Nobody left to promote (or the asset genuinely can't be
     // reassigned) — release it the same way any other cancellation does.
     const nextQueued = await promoteNextQueueEntry(assetId, booking.startsAt, booking.endsAt)
     if (nextQueued) {
@@ -495,6 +504,69 @@ export async function declineBallotEntry(entryId: string, userId: string): Promi
   }
 
   return { ok: true }
+}
+
+/** Remove a person from a drawn run's waitlist without disturbing bookings. */
+export async function revokeWaitlistedEntry(entryId: string, actorId: string): Promise<
+  | { ok: true }
+  | { ok: false; status: number; code: string; message: string }
+> {
+  const entry = await prisma.ballotEntry.findUnique({ where: { id: entryId } })
+  if (!entry) return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Entry not found' }
+  const claimed = await prisma.ballotEntry.updateMany({
+    where: { id: entryId, status: 'WAITLISTED' }, data: { status: 'REVOKED' },
+  })
+  if (claimed.count === 0) return { ok: false, status: 409, code: 'ALREADY_RESOLVED', message: 'Entry is no longer waitlisted' }
+  await recordAuditLog(prisma, {
+    actorId, action: 'ballot_entry.revoked', resourceType: 'BallotEntry', resourceId: entryId,
+    before: { status: 'WAITLISTED', waitlistPosition: entry.waitlistPosition }, after: { status: 'REVOKED' },
+  })
+  return { ok: true }
+}
+
+/** Admin-selected promotion into any currently free, eligible asset in this run. */
+export async function promoteWaitlistedEntry(entryId: string, actorId: string): Promise<
+  | { ok: true }
+  | { ok: false; status: number; code: string; message: string }
+> {
+  const entry = await prisma.ballotEntry.findUnique({
+    where: { id: entryId }, include: { run: { include: { ballot: true } } },
+  })
+  if (!entry) return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Entry not found' }
+  if (entry.status !== 'WAITLISTED' || entry.run.status !== 'DRAWN') {
+    return { ok: false, status: 409, code: 'NOT_WAITLISTED', message: 'Entry is not on a drawn waitlist' }
+  }
+  if (await prisma.ballotEntry.count({ where: { runId: entry.runId, status: 'ENTERED' } }) > 0) {
+    return { ok: false, status: 409, code: 'DRAW_IN_PROGRESS', message: 'Wait until the draw is complete before promoting an entrant' }
+  }
+
+  const assets = await resolveBallotAssetPool(entry.run.ballot)
+  for (const asset of assets) {
+    if (!(await checkGroupAccess(entry.userId, asset.buildingId, asset.floorId))) continue
+    const slot = await resolveSlotInstants(entry.run, entry.run.ballot, asset.buildingId)
+    if (slot.endsAt <= new Date()) continue
+    const result = await tryAssign(entry.userId, asset, entry.run, entry.run.ballot)
+    if (!result) continue
+    const claimed = await prisma.ballotEntry.updateMany({
+      where: { id: entry.id, status: 'WAITLISTED' },
+      data: { status: 'WON', assetId: asset.id, bookingId: result.bookingId },
+    })
+    if (claimed.count === 0) {
+      await prisma.booking.update({ where: { id: result.bookingId }, data: { status: 'CANCELLED' } })
+      return { ok: false, status: 409, code: 'ALREADY_RESOLVED', message: 'Entry is no longer waitlisted' }
+    }
+    dispatchWebhook('booking.created', { id: result.bookingId, userId: entry.userId, assetId: asset.id, startsAt: result.startsAt, endsAt: result.endsAt }).catch(() => {})
+    await enqueueNotification({ type: NotificationType.BALLOT_WON, userId: entry.userId, ballotEntryId: entry.id })
+    const org = await prisma.organisation.findFirst({ select: { ballotWeightingEnabled: true, ballotWeightScope: true } })
+    if (org?.ballotWeightingEnabled) await resetBallotStreak(entry.userId, entry.run.ballotId, org.ballotWeightScope)
+    await recordAuditLog(prisma, {
+      actorId, action: 'ballot_entry.promoted', resourceType: 'BallotEntry', resourceId: entry.id,
+      before: { status: 'WAITLISTED', waitlistPosition: entry.waitlistPosition },
+      after: { status: 'WON', assetId: asset.id, bookingId: result.bookingId },
+    })
+    return { ok: true }
+  }
+  return { ok: false, status: 409, code: 'NO_AVAILABLE_ASSET', message: 'No eligible asset is available for this entrant' }
 }
 
 /**
