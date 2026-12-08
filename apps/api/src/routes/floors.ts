@@ -411,7 +411,8 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: floor })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Floor not found', code: 'NOT_FOUND' } })
       }
     },
@@ -479,7 +480,10 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           })
         }
         return { result: before, floorPlan }
-      }).catch(() => ({ result: null, floorPlan: null }))
+      }).catch((err) => {
+        if ((err as { code?: string }).code === 'P2025') return { result: null, floorPlan: null }
+        throw err
+      })
 
       if (!result) {
         return reply.status(404).send({ error: { message: 'Floor not found', code: 'NOT_FOUND' } })

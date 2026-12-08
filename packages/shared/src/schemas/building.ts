@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { QrCheckInMode } from '../types.js'
+import { clockTimeSchema } from './calendar.js'
 
 // .trim() before .min(1): zod runs string checks in chain order, so min(1)
 // against the raw value would let a whitespace-only name (" ") through
@@ -21,9 +22,9 @@ export const updateBuildingSchema = z.object({
   // Per-building timezone/working-hours overrides. null = inherit the org
   // default (see #72). enforceWorkingHours itself is an org-only switch,
   // not overridable per building.
-  timezone: z.string().refine((v) => Intl.supportedValuesOf('timeZone').includes(v), 'Not a recognised IANA timezone').nullable().optional(),
-  workingHoursStart: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
-  workingHoursEnd: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  timezone: z.string().refine((v) => v === 'UTC' || Intl.supportedValuesOf('timeZone').includes(v), 'Not a recognised IANA timezone').nullable().optional(),
+  workingHoursStart: clockTimeSchema.nullable().optional(),
+  workingHoursEnd: clockTimeSchema.nullable().optional(),
 })
 
 export type CreateBuildingInput = z.infer<typeof createBuildingSchema>

@@ -9,6 +9,51 @@ datasource db {
   provider = "postgresql"
 }
 
+/// Shared login protection across API replicas. The key is a SHA-256 hash of
+/// the normalized email so attempted addresses are not stored as plain text.
+model LoginThrottle {
+  emailHash       String   @id
+  attempts        Int
+  windowStartedAt DateTime
+}
+
+/// Shared one-use SAML request IDs for response correlation and replay defence.
+model SamlRequest {
+  id        String   @id
+  value     String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+/// A declined ballot place awaiting manual admin promotion. It blocks normal
+/// bookings until an admin assigns it or the slot has elapsed.
+model BallotRelease {
+  id        String   @id @default(cuid())
+  runId     String
+  assetId   String
+  startsAt  DateTime
+  endsAt    DateTime
+  createdAt DateTime @default(now())
+
+  run   BallotRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  asset Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId, startsAt, endsAt])
+  @@index([runId])
+}
+
+/// Notification jobs committed with critical mutations and retried until
+/// pg-boss accepts them. At-least-once delivery is intentional.
+model NotificationOutbox {
+  id        String   @id @default(cuid())
+  payload   Json
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 enum AuthProvider {
   LOCAL
   OIDC
@@ -544,6 +589,7 @@ model Asset {
   recurringBookingRules RecurringBookingRule[]
   favouritedBy          UserFavouriteAsset[]
   ballotEntries         BallotEntry[]
+  ballotReleases        BallotRelease[]
 
   @@index([floorId])
   @@index([primaryZoneId])
@@ -767,6 +813,8 @@ model UserResourceRole {
   building   Building?         @relation(fields: [buildingId], references: [id], onDelete: Cascade)
   floor      Floor?            @relation(fields: [floorId], references: [id], onDelete: Cascade)
 
+  /// PostgreSQL partial unique indexes in the migration enforce each scope
+  /// despite the other scope column being NULL.
   @@unique([userId, scopeType, buildingId, floorId])
   @@index([userId])
 }
@@ -1059,6 +1107,7 @@ model BallotRun {
 
   ballot  Ballot        @relation(fields: [ballotId], references: [id], onDelete: Cascade)
   entries BallotEntry[]
+  releases BallotRelease[]
 
   @@index([ballotId])
   @@index([status, registrationClosesAt])
@@ -1077,6 +1126,9 @@ model BallotEntry {
   bookingId String?           @unique
   /// Fixed priority from the original draw. Gaps remain after promotions or revocations.
   waitlistPosition Int?
+  /// Original weighted draw order, persisted before assignments so retries
+  /// after a crash preserve the same priority.
+  drawOrder Int?
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
 
@@ -1089,6 +1141,7 @@ model BallotEntry {
   @@index([userId])
   @@index([assetId])
   @@index([runId, status, waitlistPosition])
+  @@index([runId, drawOrder])
 }
 
 /// Per-user, per-ballot consecutive-loss streak — used only when

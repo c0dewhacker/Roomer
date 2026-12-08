@@ -7,6 +7,7 @@ process.env.SESSION_SECRET ??= 'b2f9a4c18d7e3f506a1b92c8d4e7f305'
 process.env.ROOMER_ENCRYPTION_KEY ??= 'a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091'
 
 const { prisma } = await import('../../src/lib/prisma.js')
+const { hasBlockingOverlap, lockAssetForBooking } = await import('../../src/lib/booking.js')
 const { declineBallotEntry, promoteWaitlistedEntry, revokeWaitlistedEntry, runDrawForRun } = await import('../../src/lib/ballot.js')
 const { getBoss } = await import('../../src/lib/queue.js')
 
@@ -112,6 +113,11 @@ test('a promoted entrant can decline and pass the place to the next waitlisted p
     } })
     assert.deepEqual(await declineBallotEntry(manualWinner.id, winner.id), { ok: true })
     assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: manualBooking.id } })).status, 'CANCELLED')
+    assert.equal((await prisma.ballotRelease.count({ where: { runId: manualRun.id, assetId: assets[0].id } })), 1)
+    assert.equal(await prisma.$transaction(async (tx) => {
+      await lockAssetForBooking(tx, assets[0].id)
+      return hasBlockingOverlap(tx, assets[0].id, manualBooking.startsAt, manualBooking.endsAt)
+    }), true)
     assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: manualCandidate.id } })).status, 'WAITLISTED')
     const alerts = await prisma.$queryRaw<Array<{ userId: string }>>`
       SELECT data->>'userId' AS "userId" FROM pgboss.job
@@ -121,7 +127,23 @@ test('a promoted entrant can decline and pass the place to the next waitlisted p
     assert.deepEqual(new Set(alerts.map((alert) => alert.userId)), new Set([winner.id, second.id]))
     assert.deepEqual(await promoteWaitlistedEntry(manualCandidate.id, winner.id), { ok: true })
     assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: manualCandidate.id } })).status, 'WON')
+    assert.equal((await prisma.ballotRelease.count({ where: { runId: manualRun.id } })), 0)
+
+    // A worker crash can leave DRAWN with unprocessed ENTERED rows. The
+    // recovery pass must retain the original order and resolve those rows.
+    const interrupted = await prisma.ballotRun.create({ data: {
+      ballotId: ballot.id, status: 'DRAWN', drawnAt: new Date(),
+      registrationOpensAt: new Date('2035-03-15T00:00:00Z'),
+      registrationClosesAt: new Date('2035-03-31T00:00:00Z'),
+      slotStartsAt: new Date('2035-04-01T00:00:00Z'), slotEndsAt: new Date('2035-04-01T00:00:00Z'),
+    } })
+    await prisma.ballotEntry.create({ data: { runId: interrupted.id, userId: first.id, status: 'WAITLISTED', waitlistPosition: 1, drawOrder: 1 } })
+    const pending = await prisma.ballotEntry.create({ data: { runId: interrupted.id, userId: second.id, status: 'ENTERED', drawOrder: 2 } })
+    await runDrawForRun(interrupted.id)
+    assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: pending.id } })).status, 'WON')
+    assert.equal((await prisma.ballotRun.findUniqueOrThrow({ where: { id: interrupted.id } })).status, 'DRAWN')
   } finally {
+    await prisma.ballotRelease.deleteMany({ where: { runId: { in: (await prisma.ballotRun.findMany({ where: { ballotId: ballot.id }, select: { id: true } })).map((run) => run.id) } } })
     await prisma.ballot.delete({ where: { id: ballot.id } })
     await prisma.booking.deleteMany({ where: { userId: { in: users.map((user) => user.id) } } })
     await prisma.asset.deleteMany({ where: { id: { in: assets.map((asset) => asset.id) } } })

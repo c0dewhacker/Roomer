@@ -275,7 +275,8 @@ export async function leaseRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
       return reply.status(200).send({ data: lease })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Lease not found', code: 'NOT_FOUND' } })
     }
   })

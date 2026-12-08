@@ -214,6 +214,12 @@ async function seedDemoData(orgId: string) {
 // ─── Entry point ──────────────────────────────────────────────────────────────
 
 async function main() {
+  // Each API replica starts this script. Hold a session-level database lock
+  // across every seed write so concurrent pod rollouts cannot both create
+  // the first organisation or admin account.
+  const lockClient = await pool.connect()
+  await lockClient.query('SELECT pg_advisory_lock($1)', [4248])
+  try {
   const seedDemo = r('SEED_DEMO_DATA') === 'true'
   console.log(`[seed] Starting (demo data: ${seedDemo})`)
 
@@ -224,6 +230,10 @@ async function main() {
   }
 
   console.log('[seed] Done.')
+  } finally {
+    await lockClient.query('SELECT pg_advisory_unlock($1)', [4248])
+    lockClient.release()
+  }
 }
 
 main()

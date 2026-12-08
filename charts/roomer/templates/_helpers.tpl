@@ -93,16 +93,16 @@ Database URL — resolved in priority order:
 */}}
 {{- define "roomer.databaseUrl" -}}
 {{- if .Values.postgresql.enabled }}
-{{- printf "postgresql://%s:%s@%s-postgresql:5432/%s" .Values.postgresql.auth.username .Values.postgresql.auth.password (include "roomer.fullname" .) .Values.postgresql.auth.database }}
+{{- printf "postgresql://%s:%s@%s-postgresql:5432/%s" (.Values.postgresql.auth.username | urlquery) (.Values.postgresql.auth.password | urlquery) (include "roomer.fullname" .) (.Values.postgresql.auth.database | urlquery) }}
 {{- else if .Values.secrets.databaseUrl }}
 {{- .Values.secrets.databaseUrl }}
 {{- else if .Values.config.dbHost }}
 {{- $base := printf "postgresql://%s:%s@%s:%s/%s"
-      (required "config.dbUser is required when using config.dbHost" .Values.config.dbUser)
-      (required "secrets.dbPassword is required when using config.dbHost" .Values.secrets.dbPassword)
+      (required "config.dbUser is required when using config.dbHost" .Values.config.dbUser | urlquery)
+      (required "secrets.dbPassword is required when using config.dbHost" .Values.secrets.dbPassword | urlquery)
       .Values.config.dbHost
       .Values.config.dbPort
-      (required "config.dbName is required when using config.dbHost" .Values.config.dbName) -}}
+      (required "config.dbName is required when using config.dbHost" .Values.config.dbName | urlquery) -}}
 {{- if .Values.config.dbSslMode -}}
 {{- printf "%s?sslmode=%s" $base .Values.config.dbSslMode }}
 {{- else -}}

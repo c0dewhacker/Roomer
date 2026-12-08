@@ -80,7 +80,12 @@ export async function hasBlockingOverlap(
     },
     select: { id: true },
   })
-  return conflict !== null
+  if (conflict) return true
+  const reserved = await client.ballotRelease.findFirst({
+    where: { assetId, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
+    select: { id: true },
+  })
+  return reserved !== null
 }
 
 /**

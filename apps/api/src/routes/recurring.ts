@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
-import { GlobalRole, NotificationType } from '@roomer/shared'
+import { GlobalRole, NotificationType, calendarDateSchema, clockTimeSchema } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { z } from 'zod'
 import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable } from '../lib/queue.js'
@@ -14,10 +14,10 @@ const createRecurringSchema = z.object({
   assetId: z.string().min(1),
   frequency: z.enum(['DAILY', 'WEEKLY', 'MONTHLY']).default('WEEKLY'),
   dayOfWeek: z.number().int().min(0).max(6).optional(),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'startTime must be HH:MM'),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'endTime must be HH:MM'),
-  firstDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'firstDate must be YYYY-MM-DD'),
-  lastDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'lastDate must be YYYY-MM-DD'),
+  startTime: clockTimeSchema,
+  endTime: clockTimeSchema,
+  firstDate: calendarDateSchema,
+  lastDate: calendarDateSchema,
   attendeeCount: z.number().int().positive().max(1000).optional(),
 }).refine(
   (d) => d.frequency !== 'WEEKLY' || d.dayOfWeek !== undefined,
@@ -396,7 +396,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
   // works today via DELETE /bookings/:id like any other booking, since
   // that route has no special-casing for recurringRuleId.
   const updateRecurringSchema = z.object({
-    lastDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'lastDate must be YYYY-MM-DD'),
+    lastDate: calendarDateSchema,
   })
 
   fastify.patch('/:id', { preHandler: [requireAuth] }, async (request, reply) => {

@@ -338,7 +338,8 @@ export async function buildingRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Access rule not found', code: 'NOT_FOUND' } })
       }
     },
@@ -629,7 +630,14 @@ export async function buildingRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       try {
-        const before = await prisma.building.findUnique({ where: { id }, select: { name: true, address: true } })
+        const before = await prisma.building.findUnique({ where: { id }, select: { name: true, address: true, workingHoursStart: true, workingHoursEnd: true } })
+        if (!before) return reply.status(404).send({ error: { message: 'Building not found', code: 'NOT_FOUND' } })
+        const org = await prisma.organisation.findFirst({ select: { workingHoursStart: true, workingHoursEnd: true } })
+        const nextStart = result.data.workingHoursStart === undefined ? before.workingHoursStart : result.data.workingHoursStart
+        const nextEnd = result.data.workingHoursEnd === undefined ? before.workingHoursEnd : result.data.workingHoursEnd
+        if ((nextStart ?? org?.workingHoursStart ?? '07:00') >= (nextEnd ?? org?.workingHoursEnd ?? '19:00')) {
+          return reply.status(400).send({ error: { message: 'Working hours must end after they start', code: 'VALIDATION_ERROR' } })
+        }
         const building = await prisma.building.update({
           where: { id },
           data: result.data,
@@ -644,7 +652,8 @@ export async function buildingRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: building })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({
           error: { message: 'Building not found', code: 'NOT_FOUND' },
         })

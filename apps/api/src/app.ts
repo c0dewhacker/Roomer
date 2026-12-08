@@ -38,6 +38,7 @@ import { getBoss } from './lib/queue.js'
 import { prisma } from './lib/prisma.js'
 import { register, httpRequestDuration, setupMetrics } from './lib/metrics.js'
 import { randomUUID } from 'crypto'
+import { TOKEN_COOKIE } from './lib/jwt.js'
 
 // @fastify/rate-limit throws whatever this returns (`throw
 // params.errorResponseBuilder(...)`, not `reply.send(...)`), so it must be a
@@ -142,6 +143,21 @@ export async function buildApp(): Promise<FastifyInstance> {
     origin: env.CORS_ORIGIN,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  })
+
+  // Browsers send Origin on cross-origin form and fetch requests. Verify it
+  // for cookie-authenticated writes so a sibling subdomain cannot submit a
+  // state-changing request with the user's SameSite cookie.
+  const allowedOrigins = new Set([env.APP_URL, env.CORS_ORIGIN].map((url) => new URL(url).origin))
+  fastify.addHook('onRequest', async (request, reply) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return
+    if (request.url.startsWith('/api/v1/auth/saml/callback')) return
+    const cookie = request.headers.cookie ?? ''
+    if (!cookie.split(';').some((part) => part.trim().startsWith(`${TOKEN_COOKIE}=`))) return
+    const origin = request.headers.origin
+    if (origin && !allowedOrigins.has(origin)) {
+      return reply.status(403).send({ error: { message: 'Request origin is not allowed', code: 'INVALID_ORIGIN' } })
+    }
   })
 
   // ─── Form body (needed for SAML POST binding) ─────────────────────────────

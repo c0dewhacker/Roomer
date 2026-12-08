@@ -394,7 +394,8 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
           error: { message: 'Cannot remove the last active super admin', code: 'LAST_SUPER_ADMIN' },
         })
       }
-      return reply.status(404).send({ error: { message: 'User not found', code: 'NOT_FOUND' } })
+      if (e?.code === 'P2025') return reply.status(404).send({ error: { message: 'User not found', code: 'NOT_FOUND' } })
+      throw err
     }
   })
 

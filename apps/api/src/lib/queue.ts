@@ -5,6 +5,7 @@ import { buildBookingIcs } from './ical.js'
 import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookingCancelledByAdmin, renderBookingNoShow, renderBookingReminder, renderQueueJoined, renderQueuePromoted, renderQueueExpired, renderQueueClaimExpiring, renderWelcome, renderFloorAvailable, renderAssetAssigned, renderWeeklyReport, renderBookingTransferRequested, renderBookingTransferAccepted, renderBookingTransferDeclined, renderBookingTransferExpired, renderBookingSwapRequested, renderBookingSwapAccepted, renderBookingSwapDeclined, renderBookingSwapExpired, renderManagerRequestSubmitted, renderManagerRequestApproved, renderManagerRequestRejected, renderManagerRequestExpired, renderLeaseExpiring, renderLeaseExpired, renderBookingPendingApproval, renderBookingApproved, renderBookingRejected, renderBallotWon, renderBallotLost, renderBallotPlaceReleased, interpolateTemplate, stripHtmlToText, formatDate } from './mailer.js'
 import { randomUUID } from 'crypto'
 import { pruneExpiredBlocklistEntries } from './token-blocklist.js'
+import { pruneLoginThrottle } from './login-throttle.js'
 import { NotificationType } from '@roomer/shared'
 import { dispatchWebhook } from './webhook.js'
 import { lockAssetForQueue } from './booking.js'
@@ -2109,8 +2110,14 @@ export async function startQueue(): Promise<void> {
   // Prune expired JWT blocklist entries every 30 minutes
   await b.work('prune-revoked-tokens', async () => {
     await pruneExpiredBlocklistEntries()
+    await pruneLoginThrottle()
   })
   await b.schedule('prune-revoked-tokens', '*/30 * * * *', {})
+
+  await b.work('drain-notification-outbox', async () => {
+    await drainNotificationOutbox()
+  })
+  await b.schedule('drain-notification-outbox', '* * * * *', {})
 
   await b.work('send-booking-reminders', async () => {
     await handleSendBookingReminders()
@@ -2177,6 +2184,20 @@ export async function enqueueNotification(data: NotificationJobData): Promise<vo
   } catch (err) {
     process.stderr.write(JSON.stringify({ level: 'error', msg: '[queue] Failed to enqueue notification', type: data.type, err: String(err) }) + '\n')
   }
+}
+
+/** Move committed notification jobs into pg-boss, safely across replicas. */
+export async function drainNotificationOutbox(): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ id: string; payload: unknown }>>`
+      SELECT id, payload FROM "NotificationOutbox"
+      ORDER BY "createdAt", id FOR UPDATE SKIP LOCKED LIMIT 100
+    `
+    for (const row of rows) {
+      await getBoss().send('send-notification', row.payload as NotificationJobData)
+      await tx.notificationOutbox.delete({ where: { id: row.id } })
+    }
+  }, { timeout: 120_000 })
 }
 
 // ─── Floor-subscription fan-out ──────────────────────────────────────────────
