@@ -57,11 +57,8 @@ export async function lockUserForBookingQuota(tx: Prisma.TransactionClient, user
 }
 
 /**
- * True when a CONFIRMED or PENDING_APPROVAL booking already overlaps
- * [startsAt, endsAt) for the asset. PENDING_APPROVAL reserves the slot the
- * same as CONFIRMED (approval workflow, #74) — an approver may still reject
- * it, but until they do, it blocks the same as a confirmed booking so a
- * second person can't book over a request that's simply awaiting sign-off.
+ * True when a confirmed booking, pending approval, ballot offer, or held
+ * manual ballot release overlaps [startsAt, endsAt) for the asset.
  */
 export async function hasBlockingOverlap(
   client: Prisma.TransactionClient,
@@ -73,14 +70,24 @@ export async function hasBlockingOverlap(
   const conflict = await client.booking.findFirst({
     where: {
       assetId,
-      status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] },
+      status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] },
       id: excludeBookingId ? { not: excludeBookingId } : undefined,
       startsAt: { lt: endsAt },
       endsAt: { gt: startsAt },
     },
     select: { id: true },
   })
-  return conflict !== null
+  if (conflict) return true
+  // A released ballot place awaiting manual approval remains reserved for
+  // that run. Its original booking is cancelled but retains the exact slot.
+  const releasedBallotPlace = await client.ballotEntry.findFirst({
+    where: {
+      assetId, releasePending: true,
+      booking: { startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
+    },
+    select: { id: true },
+  })
+  return releasedBallotPlace !== null
 }
 
 /**
@@ -117,7 +124,7 @@ export async function checkZoneGroupOverlap(
   const conflict = await tx.booking.findFirst({
     where: {
       userId,
-      status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] },
+      status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] },
       id: excludeBookingId ? { not: excludeBookingId } : undefined,
       startsAt: { lt: endsAt },
       endsAt: { gt: startsAt },
@@ -249,7 +256,7 @@ export async function assertUnderBookingQuota(
   const org = await client.organisation.findFirst({ select: { maxBookingsPerUser: true } })
   if (!org?.maxBookingsPerUser) return { ok: true }
   const activeCount = await client.booking.count({
-    where: { userId, status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, endsAt: { gt: new Date() }, guestName: null },
+    where: { userId, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, endsAt: { gt: new Date() }, guestName: null },
   })
   if (activeCount >= org.maxBookingsPerUser) {
     return deny(409, 'MAX_BOOKINGS_EXCEEDED', `You already have ${org.maxBookingsPerUser} active bookings, the maximum allowed`)

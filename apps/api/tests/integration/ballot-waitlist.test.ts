@@ -7,7 +7,7 @@ process.env.SESSION_SECRET ??= 'b2f9a4c18d7e3f506a1b92c8d4e7f305'
 process.env.ROOMER_ENCRYPTION_KEY ??= 'a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091'
 
 const { prisma } = await import('../../src/lib/prisma.js')
-const { declineBallotEntry, promoteWaitlistedEntry, revokeWaitlistedEntry, runDrawForRun } = await import('../../src/lib/ballot.js')
+const { acceptBallotOffer, declineBallotEntry, promoteWaitlistedEntry, revokeWaitlistedEntry, runDrawForRun } = await import('../../src/lib/ballot.js')
 const { getBoss } = await import('../../src/lib/queue.js')
 
 test.before(async () => { await getBoss().start(); await getBoss().createQueue('send-notification') })
@@ -47,9 +47,9 @@ test('a promoted entrant can decline and pass the place to the next waitlisted p
   ))
 
   try {
-    await prisma.organisation.update({ where: { id: org.id }, data: { ballotWeightingEnabled: true } })
+    await prisma.ballot.update({ where: { id: ballot.id }, data: { weightingEnabled: true } })
     await prisma.ballotUserStreak.create({ data: { ballotId: ballot.id, userId: third.id, consecutiveLosses: 2 } })
-    assert.deepEqual(await promoteWaitlistedEntry(waitlisted[2].id, winner.id), { ok: true })
+    assert.deepEqual(await promoteWaitlistedEntry(waitlisted[2].id, winner.id, 'Manual allocation to a specific eligible entrant'), { ok: true })
     const promoted = await prisma.ballotEntry.findUniqueOrThrow({ where: { id: waitlisted[2].id }, include: { booking: true } })
     assert.equal(promoted.status, 'WON')
     assert.equal(promoted.assetId, assets[1].id)
@@ -121,6 +121,33 @@ test('a promoted entrant can decline and pass the place to the next waitlisted p
     assert.deepEqual(new Set(alerts.map((alert) => alert.userId)), new Set([winner.id, second.id]))
     assert.deepEqual(await promoteWaitlistedEntry(manualCandidate.id, winner.id), { ok: true })
     assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: manualCandidate.id } })).status, 'WON')
+
+    // A promoted entrant receives the same expiring offer and acceptance path
+    // as someone chosen in the original draw.
+    await prisma.ballot.update({ where: { id: ballot.id }, data: { winnerResponse: 'OFFER', autoPromoteWaitlist: true } })
+    const offerRun = await prisma.ballotRun.create({ data: {
+      ballotId: ballot.id, status: 'DRAWN', registrationOpensAt: new Date('2035-03-15T00:00:00Z'),
+      registrationClosesAt: new Date('2035-03-31T00:00:00Z'),
+      slotStartsAt: new Date('2035-04-01T00:00:00Z'), slotEndsAt: new Date('2035-04-01T00:00:00Z'),
+    } })
+    const originalOffer = await prisma.booking.create({ data: {
+      userId: winner.id, assetId: assets[0].id,
+      startsAt: new Date('2035-04-01T09:00:00Z'), endsAt: new Date('2035-04-01T17:00:00Z'), status: 'BALLOT_OFFERED',
+    } })
+    const offeredWinner = await prisma.ballotEntry.create({ data: {
+      runId: offerRun.id, userId: winner.id, status: 'OFFERED', assetId: assets[0].id,
+      bookingId: originalOffer.id, offerExpiresAt: new Date('2035-03-31T00:00:00Z'),
+    } })
+    const nextOffer = await prisma.ballotEntry.create({ data: {
+      runId: offerRun.id, userId: first.id, status: 'WAITLISTED', waitlistPosition: 1,
+    } })
+    assert.deepEqual(await declineBallotEntry(offeredWinner.id, winner.id), { ok: true })
+    const promotedOffer = await prisma.ballotEntry.findUniqueOrThrow({ where: { id: nextOffer.id }, include: { booking: true } })
+    assert.equal(promotedOffer.status, 'OFFERED')
+    assert.equal(promotedOffer.booking?.status, 'BALLOT_OFFERED')
+    assert.ok(promotedOffer.offerExpiresAt && promotedOffer.offerExpiresAt > new Date())
+    assert.deepEqual(await acceptBallotOffer(nextOffer.id, first.id), { ok: true })
+    assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: nextOffer.id }, include: { booking: true } })).booking?.status, 'CONFIRMED')
   } finally {
     await prisma.ballot.delete({ where: { id: ballot.id } })
     await prisma.booking.deleteMany({ where: { userId: { in: users.map((user) => user.id) } } })

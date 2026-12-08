@@ -1,12 +1,15 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
-import { createBallotSchema, updateBallotSchema, GlobalRole } from '@roomer/shared'
+import { createBallotSchema, updateBallotSchema, enterBallotSchema, GlobalRole, NotificationType } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
 import { checkGroupAccess } from './groups.js'
-import { ensureNextBallotRun, runDrawForRun, declineBallotEntry, revokeWaitlistedEntry, promoteWaitlistedEntry, resolveBallotAssetPool } from '../lib/ballot.js'
+import { ensureNextBallotRun, runDrawForRun, declineBallotEntry, revokeWaitlistedEntry, promoteWaitlistedEntry, resolveBallotAssetPool, resolveSlotInstants, acceptBallotOffer, withdrawFromBallotWaitlist, resolveBallotRelease } from '../lib/ballot.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { resolveBuildingTimezone } from '../lib/timezone.js'
+import { policyForRun } from '../lib/ballot-policy.js'
+import { z } from 'zod'
+import { enqueueNotification } from '../lib/queue.js'
 
 /**
  * True when the caller may create/manage a ballot over this scope: SUPER_ADMIN,
@@ -74,6 +77,10 @@ const ballotSelect = {
   frequency: true, dayOfWeek: true, dayOfMonth: true, registrationWindowHours: true,
   slotStartTime: true, slotEndTime: true, slotLeadDays: true, slotDurationDays: true,
   autoPromoteWaitlist: true,
+  allowOutOfOrderPromotion: true, allowExtraAssetPromotion: true,
+  preferenceMode: true, allowUnlistedFallback: true, allocationStrategy: true,
+  winnerResponse: true, offerWindowHours: true, waitlistCloseHoursBeforeStart: true,
+  weightingEnabled: true, weightingSource: true, weightIncrement: true, weightCapStreak: true, weightScope: true,
   status: true, createdAt: true, updatedAt: true,
   _count: { select: { runs: true } },
 } as const
@@ -114,15 +121,26 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     return reply.status(201).send({ data: ballot })
   })
 
-  // GET /ballots — list ballots the caller can manage (SUPER_ADMIN sees all; others see their own)
+  // GET /ballots — include every ballot whose full scope the caller manages.
   fastify.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    const ballots = await prisma.ballot.findMany({
-      where: isSuperAdmin ? undefined : { createdByUserId: request.user.id },
+    const candidates = await prisma.ballot.findMany({
       select: ballotSelect,
       orderBy: { createdAt: 'desc' },
     })
-    return reply.status(200).send({ data: ballots })
+    const [managedBuildings, managedFloors] = isSuperAdmin
+      ? [new Set<string>(), new Set<string>()]
+      : await Promise.all([getManagedBuildingIds(request.user.id), getManagedFloorIds(request.user.id)]).then(([buildings, floors]) => [new Set(buildings), new Set(floors)])
+    const ballots = isSuperAdmin ? candidates : candidates.filter((ballot) =>
+      !ballot.scopeAllBuildings && (ballot.buildingIds.length > 0 || ballot.floorIds.length > 0)
+      && ballot.buildingIds.every((id) => managedBuildings.has(id))
+      && ballot.floorIds.every((id) => managedFloors.has(id)),
+    )
+    const withPending = await Promise.all(ballots.map(async (ballot) => ({
+      ...ballot,
+      pendingReleaseCount: await prisma.ballotEntry.count({ where: { run: { ballotId: ballot.id }, releasePending: true } }),
+    })))
+    return reply.status(200).send({ data: withPending })
   })
 
   // GET /ballots/:id — detail
@@ -167,6 +185,26 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(400).send({
         error: { message: 'Select at least one building or floor, or scope this ballot to all buildings', code: 'VALIDATION_ERROR' },
       })
+    }
+    const newFrequency = result.data.frequency ?? existing.frequency
+    const newDayOfWeek = result.data.dayOfWeek === undefined ? existing.dayOfWeek : result.data.dayOfWeek
+    const newDayOfMonth = result.data.dayOfMonth === undefined ? existing.dayOfMonth : result.data.dayOfMonth
+    if ((newFrequency === 'WEEKLY' && newDayOfWeek === null) || (newFrequency === 'MONTHLY' && newDayOfMonth === null)) {
+      return reply.status(400).send({ error: { message: 'The draw day is required for this frequency', code: 'VALIDATION_ERROR' } })
+    }
+    const newDuration = result.data.slotDurationDays ?? existing.slotDurationDays
+    const newStart = result.data.slotStartTime ?? existing.slotStartTime
+    const newEnd = result.data.slotEndTime ?? existing.slotEndTime
+    if (newDuration === 1 && newEnd <= newStart) return reply.status(400).send({ error: { message: 'End time must be after start time for a one-day slot', code: 'VALIDATION_ERROR' } })
+    if (result.data.frequency && result.data.frequency !== existing.frequency && await prisma.ballotRun.count({ where: { ballotId: id } }) > 0) {
+      return reply.status(409).send({ error: { message: 'Frequency cannot change after a run has opened', code: 'FREQUENCY_LOCKED' } })
+    }
+    if (result.data.status === 'CANCELLED' && await prisma.ballotRun.count({ where: { ballotId: id, status: 'OPEN' } }) > 0) {
+      return reply.status(409).send({ error: { message: 'Cancel open runs before archiving this ballot', code: 'OPEN_RUNS_EXIST' } })
+    }
+    const scheduleFields = ['dayOfWeek', 'dayOfMonth', 'registrationWindowHours', 'slotStartTime', 'slotEndTime', 'slotLeadDays', 'slotDurationDays'] as const
+    if (scheduleFields.some((field) => result.data[field] !== undefined && result.data[field] !== existing[field]) && await prisma.ballotRun.count({ where: { ballotId: id, status: 'OPEN' } }) > 0) {
+      return reply.status(409).send({ error: { message: 'Cancel or draw the open run before changing its schedule', code: 'OPEN_RUN_SCHEDULE_LOCKED' } })
     }
     if (!(await canManageBallotScope(request.user.id, isSuperAdmin, newBuildingIds, newFloorIds, newScopeAllBuildings))) {
       return reply.status(403).send({ error: { message: 'Insufficient permissions for the new scope', code: 'FORBIDDEN' } })
@@ -220,7 +258,15 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       include: { _count: { select: { entries: true } } },
       orderBy: { registrationClosesAt: 'desc' },
     })
-    return reply.status(200).send({ data: runs })
+    const visibleRuns = isSuperAdmin ? runs : (await Promise.all(runs.map(async (run) => {
+      const policy = policyForRun({ ...run, ballot })
+      return await canManageBallotScope(request.user.id, false, policy.buildingIds, policy.floorIds, policy.scopeAllBuildings) ? run : null
+    }))).filter((run) => run !== null)
+    const withPending = await Promise.all(visibleRuns.map(async (run) => ({
+      ...run,
+      pendingReleaseCount: await prisma.ballotEntry.count({ where: { runId: run.id, releasePending: true } }),
+    })))
+    return reply.status(200).send({ data: withPending })
   })
 
   // POST /ballots/:id/runs/trigger — force-open the next run now, ahead of its normal schedule
@@ -264,10 +310,10 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     })
     if (!run) return reply.status(404).send({ error: { message: 'Run not found', code: 'NOT_FOUND' } })
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, run.ballot.buildingIds, run.ballot.floorIds, run.ballot.scopeAllBuildings))) {
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(run).buildingIds, policyForRun(run).floorIds, policyForRun(run).scopeAllBuildings))) {
       return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
     }
-    const poolSize = (await resolveBallotAssetPool(run.ballot)).length
+    const poolSize = (await resolveBallotAssetPool(policyForRun(run))).length
     let waitlistPosition = 0
     const entries = run.entries.map((entry) => ({
       ...entry,
@@ -282,7 +328,7 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     const run = await prisma.ballotRun.findUnique({ where: { id: runId }, include: { ballot: true } })
     if (!run) return reply.status(404).send({ error: { message: 'Run not found', code: 'NOT_FOUND' } })
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, run.ballot.buildingIds, run.ballot.floorIds, run.ballot.scopeAllBuildings))) {
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(run).buildingIds, policyForRun(run).floorIds, policyForRun(run).scopeAllBuildings))) {
       return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
     }
     if (run.status !== 'OPEN') {
@@ -292,6 +338,58 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     return reply.status(200).send({ data: { ok: true } })
   })
 
+  fastify.post('/runs/:runId/cancel', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { runId } = request.params as { runId: string }
+    const run = await prisma.ballotRun.findUnique({ where: { id: runId }, include: { ballot: true } })
+    if (!run) return reply.status(404).send({ error: { message: 'Run not found', code: 'NOT_FOUND' } })
+    const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(run).buildingIds, policyForRun(run).floorIds, policyForRun(run).scopeAllBuildings))) {
+      return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
+    }
+    const cancelled = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.ballotRun.updateMany({ where: { id: runId, status: 'OPEN' }, data: { status: 'CANCELLED' } })
+      if (claimed.count === 0) return null
+      const entries = await tx.ballotEntry.findMany({ where: { runId, status: 'ENTERED' }, select: { id: true, userId: true } })
+      await tx.ballotEntry.updateMany({ where: { runId, status: 'ENTERED' }, data: { status: 'CANCELLED' } })
+      return entries
+    })
+    if (!cancelled) return reply.status(409).send({ error: { message: 'Only an open run can be cancelled', code: 'RUN_NOT_OPEN' } })
+    await recordAuditLog(prisma, { actorId: request.user.id, action: 'ballot_run.cancelled', resourceType: 'BallotRun', resourceId: runId, before: { status: 'OPEN' }, after: { status: 'CANCELLED', entries: cancelled.length }, ipAddress: request.ip }, request.log)
+    for (const entry of cancelled) await enqueueNotification({ type: NotificationType.BALLOT_RUN_CANCELLED, userId: entry.userId, ballotEntryId: entry.id })
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.get('/runs/:runId/preview', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { runId } = request.params as { runId: string }
+    const run = await prisma.ballotRun.findUnique({ where: { id: runId }, include: { ballot: true, entries: { select: { id: true } } } })
+    if (!run) return reply.status(404).send({ error: { message: 'Run not found', code: 'NOT_FOUND' } })
+    const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(run).buildingIds, policyForRun(run).floorIds, policyForRun(run).scopeAllBuildings))) {
+      return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
+    }
+    const policy = policyForRun(run)
+    const pool = await resolveBallotAssetPool(policy)
+    const availability = await Promise.all(pool.map(async (asset) => {
+      const slot = await resolveSlotInstants(run, policy, asset.buildingId)
+      const conflict = await prisma.booking.findFirst({ where: {
+        assetId: asset.id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] },
+        startsAt: { lt: slot.endsAt }, endsAt: { gt: slot.startsAt },
+      }, select: { id: true } })
+      const held = await prisma.ballotEntry.findFirst({ where: {
+        assetId: asset.id, releasePending: true,
+        booking: { startsAt: { lt: slot.endsAt }, endsAt: { gt: slot.startsAt } },
+      }, select: { id: true } })
+      return { buildingId: asset.buildingId, available: !conflict && !held && slot.endsAt > new Date() }
+    }))
+    const previewBuildings = await prisma.building.findMany({ where: { id: { in: [...new Set(pool.map((asset) => asset.buildingId))] } }, select: { id: true, name: true } })
+    const buildingNameById = new Map(previewBuildings.map((building) => [building.id, building.name]))
+    const byBuilding = [...new Set(pool.map((asset) => asset.buildingId))].map((buildingId) => ({
+      buildingId, buildingName: buildingNameById.get(buildingId) ?? 'Unknown building', total: availability.filter((item) => item.buildingId === buildingId).length,
+      available: availability.filter((item) => item.buildingId === buildingId && item.available).length,
+    }))
+    return reply.status(200).send({ data: { entrants: run.entries.length, poolSize: pool.length, available: availability.filter((item) => item.available).length, byBuilding } })
+  })
+
   // Admin controls for a drawn run. A winner's revocation releases their
   // booking and automatically offers the place to the next eligible entrant.
   fastify.post('/entries/:id/revoke', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -299,10 +397,10 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
     if (!entry) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, entry.run.ballot.buildingIds, entry.run.ballot.floorIds, entry.run.ballot.scopeAllBuildings))) {
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(entry.run).buildingIds, policyForRun(entry.run).floorIds, policyForRun(entry.run).scopeAllBuildings))) {
       return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
     }
-    const outcome = entry.status === 'WON'
+    const outcome = entry.status === 'WON' || entry.status === 'OFFERED'
       ? await declineBallotEntry(id, request.user.id, true)
       : await revokeWaitlistedEntry(id, request.user.id)
     if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
@@ -314,11 +412,28 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
     if (!entry) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, entry.run.ballot.buildingIds, entry.run.ballot.floorIds, entry.run.ballot.scopeAllBuildings))) {
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(entry.run).buildingIds, policyForRun(entry.run).floorIds, policyForRun(entry.run).scopeAllBuildings))) {
       return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
     }
-    const outcome = await promoteWaitlistedEntry(id, request.user.id)
+    const parsed = z.object({ overrideReason: z.string().trim().min(3).max(500).optional() }).safeParse(request.body ?? {})
+    if (!parsed.success) return reply.status(400).send({ error: { message: 'Invalid override reason', code: 'VALIDATION_ERROR' } })
+    const outcome = await promoteWaitlistedEntry(id, request.user.id, parsed.data.overrideReason)
     if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.post('/entries/:id/resolve-release', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(request.body)
+    if (!parsed.success) return reply.status(400).send({ error: { message: 'A reason is required', code: 'VALIDATION_ERROR' } })
+    const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
+    if (!entry) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
+    const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
+    if (!(await canManageBallotScope(request.user.id, isSuperAdmin, policyForRun(entry.run).buildingIds, policyForRun(entry.run).floorIds, policyForRun(entry.run).scopeAllBuildings))) {
+      return reply.status(403).send({ error: { message: 'Insufficient permissions', code: 'FORBIDDEN' } })
+    }
+    const resolved = await resolveBallotRelease(id, request.user.id, parsed.data.reason)
+    if (!resolved) return reply.status(409).send({ error: { message: 'Release already resolved', code: 'ALREADY_RESOLVED' } })
     return reply.status(200).send({ data: { ok: true } })
   })
 
@@ -331,7 +446,7 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       where: { status: 'OPEN', registrationOpensAt: { lte: new Date() } },
       include: {
         ballot: true,
-        entries: { where: { userId: request.user.id }, select: { id: true, status: true } },
+        entries: { where: { userId: request.user.id }, select: { id: true, status: true, preferredBuildingIds: true, allowOtherBuildings: true } },
       },
       orderBy: { registrationClosesAt: 'asc' },
     })
@@ -339,8 +454,17 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     const eligible = []
     for (const run of openRuns) {
       if (run.ballot.status !== 'ACTIVE') continue
-      if (!isSuperAdmin && !(await hasBallotScopeAccess(request.user.id, run.ballot))) continue
-      eligible.push({ ...run, myEntry: run.entries[0] ?? null, entries: undefined })
+      if (!isSuperAdmin && !(await hasBallotScopeAccess(request.user.id, policyForRun(run)))) continue
+      const pool = await resolveBallotAssetPool(policyForRun(run))
+      const buildingIds = [...new Set(pool.map((asset) => asset.buildingId))]
+      const accessibleIds: string[] = []
+      for (const buildingId of buildingIds) {
+        const floors = [...new Set(pool.filter((asset) => asset.buildingId === buildingId).map((asset) => asset.floorId))]
+        if (isSuperAdmin || (await Promise.all(floors.map((floorId) => checkGroupAccess(request.user.id, buildingId, floorId)))).some(Boolean)) accessibleIds.push(buildingId)
+      }
+      if (accessibleIds.length === 0) continue
+      const buildings = await prisma.building.findMany({ where: { id: { in: accessibleIds } }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+      eligible.push({ ...run, myEntry: run.entries[0] ?? null, entries: undefined, availableBuildings: buildings })
     }
 
     return reply.status(200).send({ data: eligible })
@@ -362,18 +486,43 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(409).send({ error: { message: 'Registration is not open for this run', code: 'REGISTRATION_CLOSED' } })
     }
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
-    if (!isSuperAdmin && !(await hasBallotScopeAccess(request.user.id, run.ballot))) {
+    if (!isSuperAdmin && !(await hasBallotScopeAccess(request.user.id, policyForRun(run)))) {
       return reply.status(403).send({ error: { message: "You do not have access to this ballot's scope", code: 'FORBIDDEN' } })
     }
 
+    const policy = policyForRun(run)
+    const parsed = enterBallotSchema.safeParse(request.body ?? {})
+    if (!parsed.success) return reply.status(400).send({ error: { message: 'Invalid preferences', code: 'VALIDATION_ERROR', details: parsed.error.flatten() } })
+    const { preferredBuildingIds, allowOtherBuildings } = parsed.data
+    if (policy.preferenceMode === 'DISABLED' && preferredBuildingIds.length > 0) {
+      return reply.status(400).send({ error: { message: 'Building preferences are disabled for this ballot', code: 'PREFERENCES_DISABLED' } })
+    }
+    if (policy.preferenceMode === 'REQUIRED' && preferredBuildingIds.length === 0) {
+      return reply.status(400).send({ error: { message: 'Choose at least one building', code: 'PREFERENCES_REQUIRED' } })
+    }
+    if (allowOtherBuildings && preferredBuildingIds.length > 0 && !policy.allowUnlistedFallback) {
+      return reply.status(400).send({ error: { message: 'Other-building fallback is disabled for this ballot', code: 'FALLBACK_DISABLED' } })
+    }
+    const pool = await resolveBallotAssetPool(policy)
+    if (pool.length === 0) return reply.status(409).send({ error: { message: 'No assets are eligible for this run', code: 'EMPTY_BALLOT_POOL' } })
+    for (const buildingId of preferredBuildingIds) {
+      const floors = pool.filter((asset) => asset.buildingId === buildingId)
+      if (floors.length === 0 || (!isSuperAdmin && !(await Promise.all(floors.map((asset) => checkGroupAccess(request.user.id, buildingId, asset.floorId)))).some(Boolean))) {
+        return reply.status(400).send({ error: { message: 'A preferred building is not eligible for this ballot', code: 'INVALID_BUILDING' } })
+      }
+    }
+    if (!allowOtherBuildings && preferredBuildingIds.length === 0) {
+      return reply.status(400).send({ error: { message: 'Choose a building or allow any eligible building', code: 'NO_ACCEPTABLE_BUILDING' } })
+    }
+
     try {
-      const entry = await prisma.ballotEntry.create({ data: { runId, userId: request.user.id } })
+      const entry = await prisma.ballotEntry.create({ data: { runId, userId: request.user.id, preferredBuildingIds, allowOtherBuildings } })
       await recordAuditLog(prisma, {
         actorId: request.user.id,
         action: 'ballot_entry.entered',
         resourceType: 'BallotEntry',
         resourceId: entry.id,
-        after: { runId, userId: request.user.id },
+        after: { runId, userId: request.user.id, preferredBuildingIds, allowOtherBuildings },
         ipAddress: request.ip,
       }, request.log)
       return reply.status(201).send({ data: entry })
@@ -438,6 +587,10 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       counts.set(entry.runId, position)
       positions.set(entry.id, position)
     }
+    const preferredIds = [...new Set(entries.flatMap((entry) => entry.preferredBuildingIds))]
+    const preferredBuildings = preferredIds.length
+      ? await prisma.building.findMany({ where: { id: { in: preferredIds } }, select: { id: true, name: true } }) : []
+    const buildingNameById = new Map(preferredBuildings.map((building) => [building.id, building.name]))
     // A won entry's booking is a real, timezone-resolved instant (unlike
     // slotStartsAt/slotEndsAt below, which are date-only) — attach the same
     // resolvedTimezone every other booking listing exposes (see GET / and
@@ -450,10 +603,11 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       return tzCache.get(key)!
     }
     const withTz = await Promise.all(entries.map(async (e) => {
-      if (!e.booking) return { ...e, currentWaitlistPosition: positions.get(e.id) ?? null }
+      const preferenceNames = e.preferredBuildingIds.map((id) => buildingNameById.get(id) ?? 'Unavailable building')
+      if (!e.booking) return { ...e, preferredBuildingNames: preferenceNames, currentWaitlistPosition: positions.get(e.id) ?? null }
       const resolvedTimezone = await resolveTz(e.booking.asset?.floor?.buildingId)
       const { asset: _bookingAsset, ...booking } = e.booking
-      return { ...e, currentWaitlistPosition: positions.get(e.id) ?? null, booking: { ...booking, resolvedTimezone } }
+      return { ...e, preferredBuildingNames: preferenceNames, currentWaitlistPosition: positions.get(e.id) ?? null, booking: { ...booking, resolvedTimezone } }
     }))
     return reply.status(200).send({ data: withTz })
   })
@@ -465,6 +619,50 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     if (!outcome.ok) {
       return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
     }
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.post('/entries/:id/accept', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const outcome = await acceptBallotOffer(id, request.user.id)
+    if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.post('/entries/:id/leave-waitlist', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const outcome = await withdrawFromBallotWaitlist(id, request.user.id)
+    if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+    return reply.status(200).send({ data: { ok: true } })
+  })
+
+  fastify.put('/entries/:id/preferences', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const entry = await prisma.ballotEntry.findUnique({ where: { id }, include: { run: { include: { ballot: true } } } })
+    if (!entry || entry.userId !== request.user.id) return reply.status(404).send({ error: { message: 'Entry not found', code: 'NOT_FOUND' } })
+    if (entry.status !== 'ENTERED' || entry.run.status !== 'OPEN' || entry.run.registrationClosesAt <= new Date()) {
+      return reply.status(409).send({ error: { message: 'Preferences are locked after registration closes', code: 'REGISTRATION_CLOSED' } })
+    }
+    const parsed = enterBallotSchema.safeParse(request.body)
+    if (!parsed.success) return reply.status(400).send({ error: { message: 'Invalid preferences', code: 'VALIDATION_ERROR', details: parsed.error.flatten() } })
+    const policy = policyForRun(entry.run)
+    if (policy.preferenceMode === 'DISABLED' && parsed.data.preferredBuildingIds.length > 0) return reply.status(400).send({ error: { message: 'Preferences are disabled', code: 'PREFERENCES_DISABLED' } })
+    if (policy.preferenceMode === 'REQUIRED' && parsed.data.preferredBuildingIds.length === 0) return reply.status(400).send({ error: { message: 'Choose at least one building', code: 'PREFERENCES_REQUIRED' } })
+    if (parsed.data.allowOtherBuildings && parsed.data.preferredBuildingIds.length > 0 && !policy.allowUnlistedFallback) return reply.status(400).send({ error: { message: 'Fallback is disabled', code: 'FALLBACK_DISABLED' } })
+    if (!parsed.data.allowOtherBuildings && parsed.data.preferredBuildingIds.length === 0) return reply.status(400).send({ error: { message: 'Choose an acceptable building', code: 'NO_ACCEPTABLE_BUILDING' } })
+    const pool = await resolveBallotAssetPool(policy)
+    for (const buildingId of parsed.data.preferredBuildingIds) {
+      const floors = pool.filter((asset) => asset.buildingId === buildingId)
+      if (floors.length === 0 || !(await Promise.all(floors.map((asset) => checkGroupAccess(request.user.id, buildingId, asset.floorId)))).some(Boolean)) {
+        return reply.status(400).send({ error: { message: 'A preferred building is not eligible', code: 'INVALID_BUILDING' } })
+      }
+    }
+    const changed = await prisma.ballotEntry.updateMany({
+      where: { id, status: 'ENTERED' },
+      data: { preferredBuildingIds: parsed.data.preferredBuildingIds, allowOtherBuildings: parsed.data.allowOtherBuildings },
+    })
+    if (changed.count === 0) return reply.status(409).send({ error: { message: 'Entry already drawn', code: 'ALREADY_DRAWN' } })
+    await recordAuditLog(prisma, { actorId: request.user.id, action: 'ballot_entry.preferences_updated', resourceType: 'BallotEntry', resourceId: id, after: parsed.data, ipAddress: request.ip }, request.log)
     return reply.status(200).send({ data: { ok: true } })
   })
 }

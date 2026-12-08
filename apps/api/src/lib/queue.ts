@@ -2,7 +2,7 @@ import { PgBoss, type Job } from 'pg-boss'
 import { env } from '../env.js'
 import { prisma } from './prisma.js'
 import { buildBookingIcs } from './ical.js'
-import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookingCancelledByAdmin, renderBookingNoShow, renderBookingReminder, renderQueueJoined, renderQueuePromoted, renderQueueExpired, renderQueueClaimExpiring, renderWelcome, renderFloorAvailable, renderAssetAssigned, renderWeeklyReport, renderBookingTransferRequested, renderBookingTransferAccepted, renderBookingTransferDeclined, renderBookingTransferExpired, renderBookingSwapRequested, renderBookingSwapAccepted, renderBookingSwapDeclined, renderBookingSwapExpired, renderManagerRequestSubmitted, renderManagerRequestApproved, renderManagerRequestRejected, renderManagerRequestExpired, renderLeaseExpiring, renderLeaseExpired, renderBookingPendingApproval, renderBookingApproved, renderBookingRejected, renderBallotWon, renderBallotLost, renderBallotPlaceReleased, interpolateTemplate, stripHtmlToText, formatDate } from './mailer.js'
+import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookingCancelledByAdmin, renderBookingNoShow, renderBookingReminder, renderQueueJoined, renderQueuePromoted, renderQueueExpired, renderQueueClaimExpiring, renderWelcome, renderFloorAvailable, renderAssetAssigned, renderWeeklyReport, renderBookingTransferRequested, renderBookingTransferAccepted, renderBookingTransferDeclined, renderBookingTransferExpired, renderBookingSwapRequested, renderBookingSwapAccepted, renderBookingSwapDeclined, renderBookingSwapExpired, renderManagerRequestSubmitted, renderManagerRequestApproved, renderManagerRequestRejected, renderManagerRequestExpired, renderLeaseExpiring, renderLeaseExpired, renderBookingPendingApproval, renderBookingApproved, renderBookingRejected, renderBallotWon, renderBallotLost, renderBallotPlaceReleased, renderBallotOffered, renderBallotWaitlistClosed, renderBallotRunCancelled, renderBallotOfferExpired, renderBallotWaitlistRevoked, interpolateTemplate, stripHtmlToText, formatDate } from './mailer.js'
 import { randomUUID } from 'crypto'
 import { pruneExpiredBlocklistEntries } from './token-blocklist.js'
 import { NotificationType } from '@roomer/shared'
@@ -136,6 +136,12 @@ async function cancelBookingsAndPromoteQueues(
     where: { id: { in: bookings.map((b) => b.id) } },
     data: { status: 'CANCELLED' },
   })
+  // A resource removal can invalidate a ballot reservation or confirmed
+  // winner outside the normal decline route. Keep the ballot entry in sync.
+  await prisma.ballotEntry.updateMany({
+    where: { bookingId: { in: bookings.map((booking) => booking.id) }, status: { in: ['WON', 'OFFERED'] } },
+    data: { status: 'REVOKED', offerExpiresAt: null, releasePending: false },
+  })
 
   // Same series-cancel-then-status-flip recurring.ts DELETE /:id does — without
   // this, deleting the floor/building/asset underneath a recurring rule cancels
@@ -210,7 +216,7 @@ export async function cancelFutureBookingsForFloors(floorIds: string[]): Promise
     // still-pending request on a floor about to be deleted needs releasing
     // and notifying the same as a confirmed one, otherwise it's silently
     // deleted by the Booking->Asset cascade with no cancellation email at all.
-    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gt: now }, asset: { floorId: { in: floorIds } } },
+    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gt: now }, asset: { floorId: { in: floorIds } } },
     select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true, asset: { select: { name: true, floorId: true, primaryZoneId: true, floor: { select: { buildingId: true } } } } },
   })
   await cancelBookingsAndPromoteQueues(
@@ -238,7 +244,7 @@ export async function cancelFutureBookingsForAssets(assetIds: string[], opts: { 
     // See cancelFutureBookingsForFloors — PENDING_APPROVAL reserves its slot
     // exactly like CONFIRMED (#74), so it needs releasing here too, not just
     // silently cascade-deleted with the asset (e.g. DELETE /assets/:id).
-    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gt: now }, assetId: { in: assetIds } },
+    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gt: now }, assetId: { in: assetIds } },
     select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true, asset: { select: { name: true, floorId: true, primaryZoneId: true, floor: { select: { buildingId: true } } } } },
   })
   await cancelBookingsAndPromoteQueues(
@@ -261,7 +267,7 @@ export async function cancelFutureBookingsForUser(userId: string): Promise<void>
     // blocked user's still-pending request otherwise keeps reserving the
     // slot under an account nobody can manage, and would still confirm into
     // a real booking if a manager later approved it.
-    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gt: now }, userId },
+    where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gt: now }, userId },
     select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true, asset: { select: { name: true, floorId: true, primaryZoneId: true, floor: { select: { buildingId: true } } } } },
   })
   await cancelBookingsAndPromoteQueues(
@@ -1097,7 +1103,7 @@ async function processSendNotification(
       emailPayload = renderBallotLost(user, entry.run.ballot.name, entry.waitlistPosition)
       templateVars = {
         userName: user.displayName, userEmail: user.email,
-        ballotName: entry.run.ballot.name, waitlistPosition: String(entry.waitlistPosition ?? ''), appUrl: env.APP_URL,
+        ballotName: entry.run.ballot.name, waitlistPosition: String(entry.waitlistPosition ?? ''), ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL,
       }
     }
   } else if (type === NotificationType.BALLOT_PLACE_RELEASED && ballotEntryId) {
@@ -1108,11 +1114,55 @@ async function processSendNotification(
     if (released) {
       const result = requiresApproval
         ? 'Admin approval is required before a waitlisted person is promoted. Review the run and use Promote to assign the place.'
-        : 'Automatic waitlist promotion is enabled. Review the run to see who received the place.'
+        : 'Review the run to see whether a waitlisted person received the place or it was released.'
       title = `Ballot place released — ${released.run.ballot.name}`
       body = `A place for ${released.asset?.name ?? 'an asset'} was released. ${result}`
       emailPayload = renderBallotPlaceReleased(user, released.run.ballot.name, released.asset?.name ?? 'a place', result)
-      templateVars = { userName: user.displayName, ballotName: released.run.ballot.name, assetName: released.asset?.name ?? '', result, appUrl: env.APP_URL }
+      templateVars = { userName: user.displayName, ballotName: released.run.ballot.name, assetName: released.asset?.name ?? '', result, adminBallotsUrl: `${env.APP_URL}/admin/ballots`, appUrl: env.APP_URL }
+    }
+  } else if (type === NotificationType.BALLOT_OFFERED && ballotEntryId) {
+    const entry = await prisma.ballotEntry.findUnique({
+      where: { id: ballotEntryId },
+      include: { run: { include: { ballot: { select: { name: true } } } }, asset: { include: { floor: { select: { buildingId: true } } } } },
+    })
+    if (entry?.status === 'OFFERED' && entry.asset && entry.offerExpiresAt) {
+      const tz = await resolveBuildingTimezone(prisma, entry.asset.floor?.buildingId)
+      title = `Ballot offer — ${entry.asset.name}`
+      body = `Accept or decline your ${entry.run.ballot.name} place by ${formatDate(entry.offerExpiresAt, tz)}.`
+      emailPayload = renderBallotOffered(user, entry.run.ballot.name, entry.asset.name, entry.offerExpiresAt, tz)
+      templateVars = { userName: user.displayName, userEmail: user.email, ballotName: entry.run.ballot.name, assetName: entry.asset.name, offerDeadline: formatDate(entry.offerExpiresAt, tz), ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL }
+    }
+  } else if (type === NotificationType.BALLOT_WAITLIST_CLOSED && ballotEntryId) {
+    const entry = await prisma.ballotEntry.findUnique({ where: { id: ballotEntryId }, include: { run: { include: { ballot: { select: { name: true } } } } } })
+    if (entry?.status === 'LOST') {
+      title = `${entry.run.ballot.name} waitlist closed`
+      body = 'The waitlist closed without a place becoming available.'
+      emailPayload = renderBallotWaitlistClosed(user, entry.run.ballot.name)
+      templateVars = { userName: user.displayName, userEmail: user.email, ballotName: entry.run.ballot.name, ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL }
+    }
+  } else if (type === NotificationType.BALLOT_RUN_CANCELLED && ballotEntryId) {
+    const entry = await prisma.ballotEntry.findUnique({ where: { id: ballotEntryId }, include: { run: { include: { ballot: { select: { name: true } } } } } })
+    if (entry?.status === 'CANCELLED') {
+      title = `${entry.run.ballot.name} run cancelled`
+      body = 'The run was cancelled before the draw.'
+      emailPayload = renderBallotRunCancelled(user, entry.run.ballot.name)
+      templateVars = { userName: user.displayName, userEmail: user.email, ballotName: entry.run.ballot.name, ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL }
+    }
+  } else if (type === NotificationType.BALLOT_OFFER_EXPIRED && ballotEntryId) {
+    const entry = await prisma.ballotEntry.findUnique({ where: { id: ballotEntryId }, include: { run: { include: { ballot: { select: { name: true } } } }, asset: true } })
+    if (entry?.status === 'EXPIRED') {
+      title = `${entry.run.ballot.name} offer expired`
+      body = `Your offer for ${entry.asset?.name ?? 'a place'} expired.`
+      emailPayload = renderBallotOfferExpired(user, entry.run.ballot.name, entry.asset?.name ?? 'a place')
+      templateVars = { userName: user.displayName, userEmail: user.email, ballotName: entry.run.ballot.name, assetName: entry.asset?.name ?? 'a place', ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL }
+    }
+  } else if (type === NotificationType.BALLOT_WAITLIST_REVOKED && ballotEntryId) {
+    const entry = await prisma.ballotEntry.findUnique({ where: { id: ballotEntryId }, include: { run: { include: { ballot: { select: { name: true } } } } } })
+    if (entry?.status === 'REVOKED') {
+      title = `${entry.run.ballot.name} waitlist entry removed`
+      body = 'An administrator removed your waitlist entry.'
+      emailPayload = renderBallotWaitlistRevoked(user, entry.run.ballot.name)
+      templateVars = { userName: user.displayName, userEmail: user.email, ballotName: entry.run.ballot.name, ballotsUrl: `${env.APP_URL}/ballots`, appUrl: env.APP_URL }
     }
   } else if (type === NotificationType.WELCOME) {
     title = 'Welcome to Roomer'
@@ -1597,6 +1647,10 @@ async function handleReleaseNoShows(): Promise<void> {
   )
   toRelease = toRelease.filter((b) => releasedIds.has(b.id))
   if (toRelease.length === 0) return
+  await prisma.ballotEntry.updateMany({
+    where: { bookingId: { in: [...releasedIds] }, status: 'WON' },
+    data: { status: 'REVOKED' },
+  })
 
   await getBoss().insert(
     'send-notification',
@@ -2053,6 +2107,7 @@ export async function startQueue(): Promise<void> {
   await b.createQueue('auto-reject-pending-approvals')
   await b.createQueue('ballot-open-registration')
   await b.createQueue('ballot-draw')
+  await b.createQueue('ballot-lifecycle')
 
   await b.work<NotificationJobData>('send-notification', handleSendNotification)
 
@@ -2153,6 +2208,11 @@ export async function startQueue(): Promise<void> {
     await handleBallotDraw()
   })
   await b.schedule('ballot-draw', '*/15 * * * *', {})
+  const { handleBallotLifecycle } = await import('./ballot.js')
+  await b.work('ballot-lifecycle', async () => {
+    await handleBallotLifecycle()
+  })
+  await b.schedule('ballot-lifecycle', '*/15 * * * *', {})
 
   process.stdout.write(JSON.stringify({ level: 'info', msg: '[queue] pg-boss started and workers registered' }) + '\n')
 }
