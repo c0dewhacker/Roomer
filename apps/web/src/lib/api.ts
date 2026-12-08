@@ -1012,6 +1012,7 @@ export interface CreateBallotBody {
   slotEndTime: string
   slotLeadDays: number
   slotDurationDays: number
+  autoPromoteWaitlist?: boolean
 }
 type BallotFrequency = 'ONCE' | 'WEEKLY' | 'MONTHLY'
 

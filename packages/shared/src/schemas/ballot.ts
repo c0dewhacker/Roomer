@@ -27,6 +27,7 @@ export const createBallotSchema = z.object({
   slotEndTime: z.string().regex(/^\d{2}:\d{2}$/, 'slotEndTime must be HH:MM').default('23:59'),
   slotLeadDays: z.number().int().min(0).max(90).default(1),
   slotDurationDays: z.number().int().min(1).max(90).default(1),
+  autoPromoteWaitlist: z.boolean().default(true),
 }).refine(
   (d) => d.scopeAllBuildings || d.buildingIds.length > 0 || d.floorIds.length > 0,
   { message: 'Select at least one building or floor, or scope this ballot to all buildings', path: ['buildingIds'] },
@@ -51,6 +52,7 @@ export const updateBallotSchema = z.object({
   slotEndTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
   slotLeadDays: z.number().int().min(0).max(90).optional(),
   slotDurationDays: z.number().int().min(1).max(90).optional(),
+  autoPromoteWaitlist: z.boolean().optional(),
   status: z.enum(['ACTIVE', 'PAUSED', 'CANCELLED']).optional(),
 })
 

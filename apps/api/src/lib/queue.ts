@@ -2,7 +2,7 @@ import { PgBoss, type Job } from 'pg-boss'
 import { env } from '../env.js'
 import { prisma } from './prisma.js'
 import { buildBookingIcs } from './ical.js'
-import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookingCancelledByAdmin, renderBookingNoShow, renderBookingReminder, renderQueueJoined, renderQueuePromoted, renderQueueExpired, renderQueueClaimExpiring, renderWelcome, renderFloorAvailable, renderAssetAssigned, renderWeeklyReport, renderBookingTransferRequested, renderBookingTransferAccepted, renderBookingTransferDeclined, renderBookingTransferExpired, renderBookingSwapRequested, renderBookingSwapAccepted, renderBookingSwapDeclined, renderBookingSwapExpired, renderManagerRequestSubmitted, renderManagerRequestApproved, renderManagerRequestRejected, renderManagerRequestExpired, renderLeaseExpiring, renderLeaseExpired, renderBookingPendingApproval, renderBookingApproved, renderBookingRejected, renderBallotWon, renderBallotLost, interpolateTemplate, stripHtmlToText, formatDate } from './mailer.js'
+import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookingCancelledByAdmin, renderBookingNoShow, renderBookingReminder, renderQueueJoined, renderQueuePromoted, renderQueueExpired, renderQueueClaimExpiring, renderWelcome, renderFloorAvailable, renderAssetAssigned, renderWeeklyReport, renderBookingTransferRequested, renderBookingTransferAccepted, renderBookingTransferDeclined, renderBookingTransferExpired, renderBookingSwapRequested, renderBookingSwapAccepted, renderBookingSwapDeclined, renderBookingSwapExpired, renderManagerRequestSubmitted, renderManagerRequestApproved, renderManagerRequestRejected, renderManagerRequestExpired, renderLeaseExpiring, renderLeaseExpired, renderBookingPendingApproval, renderBookingApproved, renderBookingRejected, renderBallotWon, renderBallotLost, renderBallotPlaceReleased, interpolateTemplate, stripHtmlToText, formatDate } from './mailer.js'
 import { randomUUID } from 'crypto'
 import { pruneExpiredBlocklistEntries } from './token-blocklist.js'
 import { NotificationType } from '@roomer/shared'
@@ -403,6 +403,7 @@ export interface NotificationJobData {
   leaseId?: string
   /** BallotEntry id — see the BALLOT_* branches below (#159). */
   ballotEntryId?: string
+  requiresApproval?: boolean
 }
 
 // ─── Worker: send-notification ────────────────────────────────────────────────
@@ -418,7 +419,7 @@ async function handleSendNotification(
 async function processSendNotification(
   job: Job<NotificationJobData>,
 ): Promise<void> {
-  const { type, userId, bookingId, queueEntryId, claimDeadline, floorId, zoneId, assetId, slotDate, transferId, swapId, managerRequestId, leaseId, ballotEntryId } = job.data
+  const { type, userId, bookingId, queueEntryId, claimDeadline, floorId, zoneId, assetId, slotDate, transferId, swapId, managerRequestId, leaseId, ballotEntryId, requiresApproval } = job.data
 
   const user = await prisma.user.findUnique({ where: { id: userId } })
   if (!user) {
@@ -1098,6 +1099,20 @@ async function processSendNotification(
         userName: user.displayName, userEmail: user.email,
         ballotName: entry.run.ballot.name, waitlistPosition: String(entry.waitlistPosition ?? ''), appUrl: env.APP_URL,
       }
+    }
+  } else if (type === NotificationType.BALLOT_PLACE_RELEASED && ballotEntryId) {
+    const released = await prisma.ballotEntry.findUnique({
+      where: { id: ballotEntryId },
+      include: { run: { include: { ballot: true } }, asset: true },
+    })
+    if (released) {
+      const result = requiresApproval
+        ? 'Admin approval is required before a waitlisted person is promoted. Review the run and use Promote to assign the place.'
+        : 'Automatic waitlist promotion is enabled. Review the run to see who received the place.'
+      title = `Ballot place released — ${released.run.ballot.name}`
+      body = `A place for ${released.asset?.name ?? 'an asset'} was released. ${result}`
+      emailPayload = renderBallotPlaceReleased(user, released.run.ballot.name, released.asset?.name ?? 'a place', result)
+      templateVars = { userName: user.displayName, ballotName: released.run.ballot.name, assetName: released.asset?.name ?? '', result, appUrl: env.APP_URL }
     }
   } else if (type === NotificationType.WELCOME) {
     title = 'Welcome to Roomer'

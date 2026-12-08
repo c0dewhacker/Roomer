@@ -46,6 +46,7 @@ const NOTIFICATION_ROUTES: Record<string, string> = {
   ASSET_ASSIGNED: '/assets',
   BALLOT_WON: '/ballots',
   BALLOT_LOST: '/ballots',
+  BALLOT_PLACE_RELEASED: '/admin/ballots',
   // Sent to the approver (building admin / floor manager), not the requester.
   BOOKING_PENDING_APPROVAL: '/admin/approvals',
   MANAGER_REQUEST_SUBMITTED: '/admin/manager-requests',

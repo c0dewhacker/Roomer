@@ -136,7 +136,7 @@ function MyEntriesTab() {
                   <AlertDialogHeader>
                     <AlertDialogTitle>Give up this ballot place?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Your {e.asset?.name} booking will be cancelled and offered to the next eligible person on the waitlist. This cannot be undone.
+                      Your {e.asset?.name} booking will be cancelled. The ballot's promotion setting determines whether the next waitlisted person is assigned automatically or an admin reviews the place. This cannot be undone.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>

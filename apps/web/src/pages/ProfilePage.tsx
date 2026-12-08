@@ -141,6 +141,7 @@ const NOTIFICATION_GROUPS: Array<{ label: string; types: Array<{ key: string; la
     types: [
       { key: 'BALLOT_WON', label: 'You won a ballot' },
       { key: 'BALLOT_LOST', label: 'Ballot results (not selected)' },
+      { key: 'BALLOT_PLACE_RELEASED', label: 'A ballot place was released (admin)' },
     ],
   },
   {

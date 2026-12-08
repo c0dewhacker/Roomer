@@ -87,6 +87,40 @@ test('a promoted entrant can decline and pass the place to the next waitlisted p
       drawEntries.filter((entry) => entry.status === 'WAITLISTED').map((entry) => entry.waitlistPosition).sort(),
       [1, 2, 3],
     )
+
+    // With admin approval required, giving up a place leaves the waitlist
+    // unchanged until an admin explicitly promotes an entrant.
+    await prisma.ballot.update({ where: { id: ballot.id }, data: { autoPromoteWaitlist: false } })
+    await prisma.user.update({ where: { id: winner.id }, data: { globalRole: 'SUPER_ADMIN' } })
+    await prisma.userResourceRole.create({ data: {
+      userId: second.id, role: 'FLOOR_MANAGER', scopeType: 'FLOOR', floorId: floor.id,
+    } })
+    const manualRun = await prisma.ballotRun.create({ data: {
+      ballotId: ballot.id, status: 'DRAWN', registrationOpensAt: new Date('2035-02-15T00:00:00Z'),
+      registrationClosesAt: new Date('2035-02-28T00:00:00Z'),
+      slotStartsAt: new Date('2035-03-01T00:00:00Z'), slotEndsAt: new Date('2035-03-01T00:00:00Z'),
+    } })
+    const manualBooking = await prisma.booking.create({ data: {
+      userId: winner.id, assetId: assets[0].id,
+      startsAt: new Date('2035-03-01T09:00:00Z'), endsAt: new Date('2035-03-01T17:00:00Z'),
+    } })
+    const manualWinner = await prisma.ballotEntry.create({ data: {
+      runId: manualRun.id, userId: winner.id, status: 'WON', assetId: assets[0].id, bookingId: manualBooking.id,
+    } })
+    const manualCandidate = await prisma.ballotEntry.create({ data: {
+      runId: manualRun.id, userId: fourth.id, status: 'WAITLISTED', waitlistPosition: 1,
+    } })
+    assert.deepEqual(await declineBallotEntry(manualWinner.id, winner.id), { ok: true })
+    assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: manualBooking.id } })).status, 'CANCELLED')
+    assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: manualCandidate.id } })).status, 'WAITLISTED')
+    const alerts = await prisma.$queryRaw<Array<{ userId: string }>>`
+      SELECT data->>'userId' AS "userId" FROM pgboss.job
+      WHERE data->>'type' = 'BALLOT_PLACE_RELEASED'
+        AND data->>'ballotEntryId' = ${manualWinner.id}
+    `
+    assert.deepEqual(new Set(alerts.map((alert) => alert.userId)), new Set([winner.id, second.id]))
+    assert.deepEqual(await promoteWaitlistedEntry(manualCandidate.id, winner.id), { ok: true })
+    assert.equal((await prisma.ballotEntry.findUniqueOrThrow({ where: { id: manualCandidate.id } })).status, 'WON')
   } finally {
     await prisma.ballot.delete({ where: { id: ballot.id } })
     await prisma.booking.deleteMany({ where: { userId: { in: users.map((user) => user.id) } } })

@@ -124,6 +124,7 @@ export enum NotificationType {
   BOOKING_REJECTED = 'BOOKING_REJECTED',
   BALLOT_WON = 'BALLOT_WON',
   BALLOT_LOST = 'BALLOT_LOST',
+  BALLOT_PLACE_RELEASED = 'BALLOT_PLACE_RELEASED',
 }
 
 export enum QrCheckInMode {

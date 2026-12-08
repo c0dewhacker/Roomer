@@ -1028,7 +1028,7 @@ export function renderBallotWon(
          <dt>To</dt><dd>${formatDate(slot.endsAt, timeZone)}</dd>
        </dl>
      </div>
-     <p>This is now a confirmed booking on your account — if you don't want it, you can give up your place from the Ballots page, which offers it to the next eligible waitlisted entrant.</p>
+     <p>This is now a confirmed booking on your account — if you don't want it, you can give up your place from the Ballots page.</p>
      <a href="${env.APP_URL}/bookings" class="btn">View My Bookings</a>`,
   )
   const text = `Hi ${user.displayName},\n\nYou've been assigned ${asset.name} from the ${ballotName} ballot.\nFrom: ${formatDate(slot.startsAt, timeZone)}\nTo: ${formatDate(slot.endsAt, timeZone)}\n\nThis is now a confirmed booking — if you don't want it, give up your place from the Ballots page.\n\nView: ${env.APP_URL}/bookings`
@@ -1045,9 +1045,25 @@ export function renderBallotLost(
   const html = baseHtml(
     subject,
     `<h1>You're on the waitlist</h1>
-     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot. You are on the waitlist${position}. If a winner gives up their place, it will be offered in draw priority order.</p>
+     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot. You are on the waitlist${position}. If a place opens, it may be assigned automatically or after admin review.</p>
      <a href="${env.APP_URL}/ballots" class="btn">View Ballots</a>`,
   )
-  const text = `Hi ${user.displayName},\n\nYou are on the ${ballotName} ballot waitlist${position}. If a winner gives up their place, it will be offered in draw priority order.\n\nView: ${env.APP_URL}/ballots`
+  const text = `Hi ${user.displayName},\n\nYou are on the ${ballotName} ballot waitlist${position}. If a place opens, it may be assigned automatically or after admin review.\n\nView: ${env.APP_URL}/ballots`
+  return { subject, html, text }
+}
+
+export function renderBallotPlaceReleased(
+  admin: Pick<User, 'displayName'>,
+  ballotName: string,
+  assetName: string,
+  result: string,
+): { subject: string; html: string; text: string } {
+  const subject = `Ballot place released — ${ballotName}`
+  const html = baseHtml(subject,
+    `<h1>Ballot place released</h1>
+     <p>Hi ${escapeHtml(admin.displayName)}, a place for ${escapeHtml(assetName)} was released in the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
+     <p>${escapeHtml(result)}</p>
+     <a href="${env.APP_URL}/admin/ballots" class="btn">Review ballot</a>`)
+  const text = `Hi ${admin.displayName},\n\nA place for ${assetName} was released in the ${ballotName} ballot. ${result}\n\nReview: ${env.APP_URL}/admin/ballots`
   return { subject, html, text }
 }

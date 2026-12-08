@@ -6,12 +6,44 @@ import { checkGroupAccess } from '../routes/groups.js'
 import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable, getBoss } from './queue.js'
 import { dispatchWebhook } from './webhook.js'
 import { recordAuditLog } from './audit.js'
+import { getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
 
 // Sentinel used to force a transaction rollback when a guarded updateMany
 // (status-conditioned write) matches 0 rows — thrown, never surfaced to a
 // caller, so both halves of a paired write roll back together instead of
 // leaving one committed and the other not.
 class BallotClaimLostError extends Error {}
+
+async function notifyBallotAdmins(
+  ballot: { buildingIds: string[]; floorIds: string[]; scopeAllBuildings: boolean },
+  ballotEntryId: string,
+  requiresApproval: boolean,
+): Promise<void> {
+  const candidates = await prisma.user.findMany({
+    where: {
+      accountStatus: 'ACTIVE',
+      OR: [
+        { globalRole: 'SUPER_ADMIN' },
+        { resourceRoles: { some: {} } },
+        { groupMemberships: { some: { group: { groupResourceRoles: { some: {} } } } } },
+      ],
+    },
+    select: { id: true, globalRole: true },
+  })
+  for (const user of candidates) {
+    if (user.globalRole !== 'SUPER_ADMIN') {
+      if (ballot.scopeAllBuildings || (ballot.buildingIds.length === 0 && ballot.floorIds.length === 0)) continue
+      const [buildings, floors] = await Promise.all([getManagedBuildingIds(user.id), getManagedFloorIds(user.id)])
+      if (!ballot.buildingIds.every((id) => buildings.includes(id)) || !ballot.floorIds.every((id) => floors.includes(id))) continue
+    }
+    await enqueueNotification({
+      type: NotificationType.BALLOT_PLACE_RELEASED,
+      userId: user.id,
+      ballotEntryId,
+      requiresApproval,
+    })
+  }
+}
 
 /**
  * The asset pool a Ballot draws from: every bookable, currently-open asset
@@ -426,6 +458,9 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
   if (admin) {
     await enqueueNotification({ type: NotificationType.BOOKING_CANCELLED_BY_ADMIN, userId: entry.userId, bookingId: booking.id })
   }
+  await notifyBallotAdmins(entry.run.ballot, entry.id, !entry.run.ballot.autoPromoteWaitlist).catch((err) => {
+    process.stderr.write(JSON.stringify({ level: 'error', msg: '[ballot] Failed to alert admins about released place', entryId, err: String(err) }) + '\n')
+  })
 
   // Offer the exact freed asset in the original draw's waitlist order.
   const waitlisted = await prisma.ballotEntry.findMany({
@@ -435,7 +470,7 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
   const asset = await prisma.asset.findUnique({ where: { id: assetId }, select: { id: true, floorId: true, floor: { select: { buildingId: true } } } })
 
   let promoted = false
-  if (asset?.floorId && asset.floor && booking.endsAt > new Date()) {
+  if (entry.run.ballot.autoPromoteWaitlist && asset?.floorId && asset.floor && booking.endsAt > new Date()) {
     for (const candidate of waitlisted) {
       const hasAccess = await checkGroupAccess(candidate.userId, asset.floor.buildingId, asset.floorId)
       if (!hasAccess) continue
@@ -483,7 +518,7 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
     }
   }
 
-  if (!promoted) {
+  if (!promoted && entry.run.ballot.autoPromoteWaitlist) {
     // Nobody left to promote (or the asset genuinely can't be
     // reassigned) — release it the same way any other cancellation does.
     const nextQueued = await promoteNextQueueEntry(assetId, booking.startsAt, booking.endsAt)

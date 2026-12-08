@@ -73,6 +73,7 @@ const ballotSelect = {
   id: true, name: true, createdByUserId: true, buildingIds: true, floorIds: true, scopeAllBuildings: true, assetCategoryIds: true,
   frequency: true, dayOfWeek: true, dayOfMonth: true, registrationWindowHours: true,
   slotStartTime: true, slotEndTime: true, slotLeadDays: true, slotDurationDays: true,
+  autoPromoteWaitlist: true,
   status: true, createdAt: true, updatedAt: true,
   _count: { select: { runs: true } },
 } as const
@@ -177,8 +178,8 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
       action: 'ballot.updated',
       resourceType: 'Ballot',
       resourceId: id,
-      before: { name: existing.name, buildingIds: existing.buildingIds, floorIds: existing.floorIds, status: existing.status },
-      after: { name: updated.name, buildingIds: updated.buildingIds, floorIds: updated.floorIds, status: updated.status },
+      before: { name: existing.name, buildingIds: existing.buildingIds, floorIds: existing.floorIds, status: existing.status, autoPromoteWaitlist: existing.autoPromoteWaitlist },
+      after: { name: updated.name, buildingIds: updated.buildingIds, floorIds: updated.floorIds, status: updated.status, autoPromoteWaitlist: updated.autoPromoteWaitlist },
       ipAddress: request.ip,
     }, request.log)
     return reply.status(200).send({ data: updated })

@@ -49,6 +49,7 @@ const emptyForm: CreateBallotBody = {
   slotEndTime: '23:59',
   slotLeadDays: 1,
   slotDurationDays: 1,
+  autoPromoteWaitlist: true,
 }
 
 /**
@@ -273,6 +274,16 @@ function CreateBallotDialog({ open, onClose }: { open: boolean; onClose: () => v
             </div>
           </div>
 
+          <div className="flex items-center gap-2 rounded-md border px-3 py-2.5">
+            <input id="autoPromoteWaitlist" type="checkbox" checked={form.autoPromoteWaitlist ?? true}
+              onChange={(e) => setForm({ ...form, autoPromoteWaitlist: e.target.checked })}
+              className="h-4 w-4 rounded border-border" />
+            <div>
+              <Label htmlFor="autoPromoteWaitlist" className="cursor-pointer">Automatically promote waitlisted people</Label>
+              <p className="text-xs text-muted-foreground">When off, an admin reviews the released spot and chooses who to promote.</p>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label>Frequency</Label>
@@ -362,9 +373,11 @@ function RunResultsDialog({ runId, onClose }: { runId: string | null; onClose: (
               {run.poolSize} eligible asset{run.poolSize === 1 ? '' : 's'} · {run.entries?.length ?? 0} entrant{run.entries?.length === 1 ? '' : 's'}
               {run.status === 'OPEN' && ' · not yet drawn'}
             </div>
-            {run.status === 'DRAWN' && (
+              {run.status === 'DRAWN' && (
               <p className="text-xs text-muted-foreground">
-                Revoking a winner offers their place in waitlist order. Promote assigns a selected entrant to any currently free eligible asset.
+                {run.ballot?.autoPromoteWaitlist
+                  ? 'Revoking a winner offers their place in waitlist order. Promote assigns a selected entrant to any currently free eligible asset.'
+                  : 'Released places wait for an admin to select a waitlisted person and click Promote.'}
               </p>
             )}
             <div className="space-y-2">
@@ -508,9 +521,13 @@ export default function BallotsAdminPage() {
                       {b.frequency === 'ONCE' ? 'One-off' : b.frequency === 'WEEKLY' ? `Weekly, ${DAY_NAMES[b.dayOfWeek ?? 0]}` : `Monthly, day ${b.dayOfMonth}`}
                       {' · '}{b.scopeAllBuildings ? 'All buildings' : `${b.buildingIds.length} building${b.buildingIds.length === 1 ? '' : 's'}, ${b.floorIds.length} floor${b.floorIds.length === 1 ? '' : 's'}`}
                       {' · '}{b._count?.runs ?? 0} run{b._count?.runs === 1 ? '' : 's'}
+                      {' · '}{b.autoPromoteWaitlist ? 'Auto promotion' : 'Admin approval'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <Button size="sm" variant="outline" onClick={() => updateBallot.mutate({ id: b.id, body: { autoPromoteWaitlist: !b.autoPromoteWaitlist } })}>
+                      {b.autoPromoteWaitlist ? 'Require approval' : 'Enable auto promotion'}
+                    </Button>
                     <Button size="sm" variant="outline" onClick={() => setExpanded(expanded === b.id ? null : b.id)}>
                       {expanded === b.id ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                     </Button>

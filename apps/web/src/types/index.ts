@@ -217,6 +217,7 @@ export interface Ballot {
   slotEndTime: string
   slotLeadDays: number
   slotDurationDays: number
+  autoPromoteWaitlist: boolean
   status: BallotStatus
   createdAt: string
   updatedAt: string

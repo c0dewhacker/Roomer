@@ -166,6 +166,7 @@ enum NotificationType {
   BOOKING_REJECTED
   BALLOT_WON
   BALLOT_LOST
+  BALLOT_PLACE_RELEASED
 }
 
 /// DISABLED: no QR functionality shown/generated for the scope.
@@ -1022,6 +1023,8 @@ model Ballot {
   slotLeadDays    Int             @default(1)
   /// How many consecutive days the assignment covers (e.g. 5 for "the working week").
   slotDurationDays Int            @default(1)
+  /// When false, a released winner's place waits for an admin to promote an entrant.
+  autoPromoteWaitlist Boolean      @default(true)
   status          BallotStatus    @default(ACTIVE)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
