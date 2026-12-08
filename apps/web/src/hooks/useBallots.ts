@@ -30,6 +30,10 @@ export function useBallotRunDetail(runId: string | undefined) {
   })
 }
 
+export function useBallotPreview(runId: string | undefined) {
+  return useQuery({ queryKey: ['ballots', 'runs', runId, 'preview'], queryFn: () => ballotsApi.preview(runId!), select: (res) => res.data, enabled: !!runId })
+}
+
 export function useCreateBallot() {
   const qc = useQueryClient()
   return useMutation({
@@ -98,6 +102,14 @@ export function useForceDraw() {
   })
 }
 
+export function useCancelBallotRun() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: (runId: string) => ballotsApi.cancelRun(runId),
+    onSuccess: () => { toast.success('Run cancelled'); qc.invalidateQueries({ queryKey: ['ballots'] }) },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
 // ─── User-facing ────────────────────────────────────────────────────────────
 
 // Draws happen server-side (an hourly cron sweep, or another admin's manual
@@ -127,7 +139,7 @@ export function useMyBallotEntries() {
 export function useEnterBallot() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (runId: string) => ballotsApi.enter(runId),
+    mutationFn: ({ runId, preferences }: { runId: string; preferences?: { preferredBuildingIds: string[]; allowOtherBuildings: boolean } }) => ballotsApi.enter(runId, preferences),
     onSuccess: () => {
       toast.success("You're entered")
       // Broad ['ballots'] invalidation (prefix-covers 'available'/'my-entries'
@@ -137,6 +149,15 @@ export function useEnterBallot() {
       // declines, not just the entrant's own two views.
       qc.invalidateQueries({ queryKey: ['ballots'] })
     },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function useUpdateBallotPreferences() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ entryId, preferences }: { entryId: string; preferences: { preferredBuildingIds: string[]; allowOtherBuildings: boolean } }) => ballotsApi.updatePreferences(entryId, preferences),
+    onSuccess: () => { toast.success('Preferences updated'); qc.invalidateQueries({ queryKey: ['ballots'] }) },
     onError: (err: Error) => toast.error(err.message),
   })
 }
@@ -162,6 +183,56 @@ export function useDeclineBallotEntry() {
       qc.invalidateQueries({ queryKey: ['ballots'] })
       qc.invalidateQueries({ queryKey: ['bookings'] })
     },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function useAcceptBallotOffer() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: (entryId: string) => ballotsApi.accept(entryId),
+    onSuccess: () => { toast.success('Offer accepted'); qc.invalidateQueries({ queryKey: ['ballots'] }); qc.invalidateQueries({ queryKey: ['bookings'] }) },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function useLeaveBallotWaitlist() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: (entryId: string) => ballotsApi.leaveWaitlist(entryId),
+    onSuccess: () => { toast.success('Left waitlist'); qc.invalidateQueries({ queryKey: ['ballots'] }) },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function useRevokeBallotEntry() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (entryId: string) => ballotsApi.revoke(entryId),
+    onSuccess: () => {
+      toast.success('Entry revoked')
+      qc.invalidateQueries({ queryKey: ['ballots'] })
+      qc.invalidateQueries({ queryKey: ['bookings'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function usePromoteBallotEntry() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ entryId, overrideReason }: { entryId: string; overrideReason?: string }) => ballotsApi.promote(entryId, overrideReason),
+    onSuccess: () => {
+      toast.success('Entrant promoted')
+      qc.invalidateQueries({ queryKey: ['ballots'] })
+      qc.invalidateQueries({ queryKey: ['bookings'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+}
+
+export function useResolveBallotRelease() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: ({ entryId, reason }: { entryId: string; reason: string }) => ballotsApi.resolveRelease(entryId, reason),
+    onSuccess: () => { toast.success('Release resolved'); qc.invalidateQueries({ queryKey: ['ballots'] }) },
     onError: (err: Error) => toast.error(err.message),
   })
 }

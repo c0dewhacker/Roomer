@@ -60,6 +60,9 @@ enum BookableStatus {
 
 enum BookingStatus {
   CONFIRMED
+  /// Reserved for an unaccepted ballot offer. Blocks overlaps but stays out
+  /// of the user's ordinary confirmed-booking list until accepted.
+  BALLOT_OFFERED
   CANCELLED
   COMPLETED
   /// Awaiting approver decision (see #74). Holds the slot exactly like
@@ -103,9 +106,36 @@ enum BallotRunStatus {
 
 enum BallotEntryStatus {
   ENTERED
+  OFFERED
   WON
   DECLINED
   LOST
+  WAITLISTED
+  REVOKED
+  WITHDRAWN
+  CANCELLED
+  EXPIRED
+}
+
+enum BallotAllocationStrategy {
+  PRIORITY_FIRST
+  MAXIMIZE_PLACEMENTS
+}
+
+enum BallotWinnerResponse {
+  IMMEDIATE
+  OFFER
+}
+
+enum BallotPreferenceMode {
+  DISABLED
+  OPTIONAL
+  REQUIRED
+}
+
+enum BallotWeightingSource {
+  ORGANISATION
+  BALLOT
 }
 
 /// Whether a user's weighted-ballot consecutive-loss streak (see
@@ -164,6 +194,12 @@ enum NotificationType {
   BOOKING_REJECTED
   BALLOT_WON
   BALLOT_LOST
+  BALLOT_PLACE_RELEASED
+  BALLOT_OFFERED
+  BALLOT_WAITLIST_CLOSED
+  BALLOT_RUN_CANCELLED
+  BALLOT_OFFER_EXPIRED
+  BALLOT_WAITLIST_REVOKED
 }
 
 /// DISABLED: no QR functionality shown/generated for the scope.
@@ -1020,6 +1056,21 @@ model Ballot {
   slotLeadDays    Int             @default(1)
   /// How many consecutive days the assignment covers (e.g. 5 for "the working week").
   slotDurationDays Int            @default(1)
+  /// When false, a released winner's place waits for an admin to promote an entrant.
+  autoPromoteWaitlist Boolean      @default(true)
+  allowOutOfOrderPromotion Boolean @default(true)
+  allowExtraAssetPromotion Boolean @default(true)
+  preferenceMode BallotPreferenceMode @default(DISABLED)
+  allowUnlistedFallback Boolean @default(false)
+  allocationStrategy BallotAllocationStrategy @default(PRIORITY_FIRST)
+  winnerResponse BallotWinnerResponse @default(IMMEDIATE)
+  offerWindowHours Int @default(24)
+  waitlistCloseHoursBeforeStart Int @default(0)
+  weightingEnabled Boolean @default(false)
+  weightingSource BallotWeightingSource @default(ORGANISATION)
+  weightIncrement Float @default(0.2)
+  weightCapStreak Int @default(5)
+  weightScope BallotWeightScope @default(PER_BALLOT)
   status          BallotStatus    @default(ACTIVE)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -1049,6 +1100,9 @@ model BallotRun {
   slotEndsAt           DateTime
   status               BallotRunStatus @default(OPEN)
   drawnAt              DateTime?
+  /// Immutable copy of the rules used for this run, made when registration opens.
+  rules                Json?
+  waitlistClosedAt     DateTime?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
@@ -1060,10 +1114,9 @@ model BallotRun {
 }
 
 /// One user's opt-in entry for one BallotRun. WON/assetId/bookingId are set
-/// by the draw; a declined WON entry moves to DECLINED and (per #159's
-/// confirmed design) triggers a mini re-draw among that run's LOST entries
-/// for the freed asset, rather than reopening registration or leaving the
-/// slot unfilled.
+/// by the draw or a promotion. Unsuccessful entrants retain their draw order
+/// as WAITLISTED entries; a declined or revoked winner's freed asset goes to
+/// the first eligible person in that order.
 model BallotEntry {
   id        String            @id @default(cuid())
   runId     String
@@ -1071,6 +1124,12 @@ model BallotEntry {
   status    BallotEntryStatus @default(ENTERED)
   assetId   String?
   bookingId String?           @unique
+  /// Fixed priority from the original draw. Gaps remain after promotions or revocations.
+  waitlistPosition Int?
+  preferredBuildingIds String[] @default([])
+  allowOtherBuildings Boolean @default(true)
+  offerExpiresAt DateTime?
+  releasePending Boolean @default(false)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
 
@@ -1082,6 +1141,7 @@ model BallotEntry {
   @@unique([runId, userId])
   @@index([userId])
   @@index([assetId])
+  @@index([runId, status, waitlistPosition])
 }
 
 /// Per-user, per-ballot consecutive-loss streak — used only when
