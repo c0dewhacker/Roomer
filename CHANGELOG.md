@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.0](https://github.com/c0dewhacker/Roomer/compare/v1.4.1...v1.5.0) (2026-12-09)
+
+
+### Features
+
+* **ballots:** add ordered waitlist and promotion controls ([1a5b8a1](https://github.com/c0dewhacker/Roomer/commit/1a5b8a1a228d4417b582d3cb69ba3c0fcec1761e))
+* **ballots:** configurable allocation, offers, and waitlist lifecycle ([ade05ac](https://github.com/c0dewhacker/Roomer/commit/ade05aca0f93e979b7e0997de0950e5a206e2754))
+* **ballots:** configurable ballot engine and waitlist lifecycle ([dc5cdfb](https://github.com/c0dewhacker/Roomer/commit/dc5cdfbd1cd06ce8d32d25f688384d781b87b4af))
+
+
+### Bug Fixes
+
+* **api:** use named web-push exports for v4 ([b343644](https://github.com/c0dewhacker/Roomer/commit/b343644480cd03c0039c0a7d9635ea9efc5a594c))
+* remediate ballot and platform audit findings ([392b84c](https://github.com/c0dewhacker/Roomer/commit/392b84c0552eba86423d7a52e2601a97fbea7bb3))
+* remediate ballot and platform audit findings ([0c206eb](https://github.com/c0dewhacker/Roomer/commit/0c206ebe3584570dccb699d91b65540a3b40e03e))
+
 ## [1.4.1](https://github.com/c0dewhacker/Roomer/compare/v1.4.0...v1.4.1) (2026-11-06)
 
 
