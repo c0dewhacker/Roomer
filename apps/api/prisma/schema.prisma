@@ -9,6 +9,34 @@ datasource db {
   provider = "postgresql"
 }
 
+/// Shared login protection across API replicas. The key is a SHA-256 hash of
+/// the normalized email so attempted addresses are not stored as plain text.
+model LoginThrottle {
+  emailHash       String   @id
+  attempts        Int
+  windowStartedAt DateTime
+}
+
+/// Shared one-use SAML request IDs for response correlation and replay defence.
+model SamlRequest {
+  id        String   @id
+  value     String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+/// Notification jobs committed with critical mutations and retried until
+/// pg-boss accepts them. At-least-once delivery is intentional.
+model NotificationOutbox {
+  id        String   @id @default(cuid())
+  payload   Json
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 enum AuthProvider {
   LOCAL
   OIDC
@@ -800,6 +828,8 @@ model UserResourceRole {
   building   Building?         @relation(fields: [buildingId], references: [id], onDelete: Cascade)
   floor      Floor?            @relation(fields: [floorId], references: [id], onDelete: Cascade)
 
+  /// PostgreSQL partial unique indexes in the migration enforce each scope
+  /// despite the other scope column being NULL.
   @@unique([userId, scopeType, buildingId, floorId])
   @@index([userId])
 }
@@ -1126,6 +1156,9 @@ model BallotEntry {
   bookingId String?           @unique
   /// Fixed priority from the original draw. Gaps remain after promotions or revocations.
   waitlistPosition Int?
+  /// Original weighted draw order, persisted before assignments so retries
+  /// after a crash preserve the same priority.
+  drawOrder Int?
   preferredBuildingIds String[] @default([])
   allowOtherBuildings Boolean @default(true)
   offerExpiresAt DateTime?
@@ -1142,6 +1175,7 @@ model BallotEntry {
   @@index([userId])
   @@index([assetId])
   @@index([runId, status, waitlistPosition])
+  @@index([runId, drawOrder])
 }
 
 /// Per-user, per-ballot consecutive-loss streak — used only when

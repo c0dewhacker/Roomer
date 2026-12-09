@@ -480,7 +480,8 @@ function registerUsers(fastify: FastifyInstance): void {
         return reply.status(409).header('Content-Type', SCIM_CONTENT_TYPE)
           .send(scimError(409, `externalId ${externalId} already belongs to a different user`))
       }
-      reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      if (e?.code === 'P2025') return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      throw err
     }
   })
 
@@ -587,7 +588,8 @@ function registerUsers(fastify: FastifyInstance): void {
         return reply.status(409).header('Content-Type', SCIM_CONTENT_TYPE)
           .send(scimError(409, `externalId ${userPatch.externalId} already belongs to a different user`))
       }
-      reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      if (e?.code === 'P2025') return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      throw err
     }
   })
 
@@ -635,7 +637,8 @@ function registerUsers(fastify: FastifyInstance): void {
         return reply.status(409).header('Content-Type', SCIM_CONTENT_TYPE)
           .send(scimError(409, 'Cannot deactivate the last active super admin'))
       }
-      reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      if (e?.code === 'P2025') return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `User ${id} not found`))
+      throw err
     }
   })
 }
@@ -891,8 +894,9 @@ function registerGroups(fastify: FastifyInstance): void {
         ipAddress: request.ip,
       }, request.log)
       reply.status(204).send()
-    } catch {
-      reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `Group ${id} not found`))
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2025') return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `Group ${id} not found`))
+      throw err
     }
   })
 }

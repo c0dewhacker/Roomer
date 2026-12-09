@@ -114,7 +114,8 @@ export async function zoneRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: zone })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Zone not found', code: 'NOT_FOUND' } })
       }
     },
@@ -325,7 +326,8 @@ export async function zoneGroupRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Zone group not found', code: 'NOT_FOUND' } })
       }
     },

@@ -78,7 +78,7 @@ function RejectDialog({
 
 export default function ManagerRequestsAdminPage() {
   const [statusFilter, setStatusFilter] = useState<ManagerRequestStatus | 'all'>('PENDING')
-  const { data: requests, isLoading } = useManagerRequestsAdmin(statusFilter)
+  const { data: requests, isLoading, hasNextPage, fetchNextPage, isFetchingNextPage } = useManagerRequestsAdmin(statusFilter)
   const approve = useApproveManagerRequest()
   const [rejecting, setRejecting] = useState<FloorManagerRequest | null>(null)
 
@@ -156,6 +156,7 @@ export default function ManagerRequestsAdminPage() {
               </CardContent>
             </Card>
           ))}
+          {hasNextPage && <Button variant="outline" disabled={isFetchingNextPage} onClick={() => fetchNextPage()}>{isFetchingNextPage ? 'Loading…' : 'Load more'}</Button>}
         </div>
       )}
 

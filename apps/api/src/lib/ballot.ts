@@ -3,7 +3,7 @@ import { NotificationType } from '@roomer/shared'
 import { lockAssetForBooking, hasBlockingOverlap, isOverlapConstraintViolation } from './booking.js'
 import { resolveBuildingTimezone, zonedWallClockToUtc, localDateStr } from './timezone.js'
 import { checkGroupAccess } from '../routes/groups.js'
-import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable, getBoss } from './queue.js'
+import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable, getBoss, drainNotificationOutbox } from './queue.js'
 import { dispatchWebhook } from './webhook.js'
 import { recordAuditLog } from './audit.js'
 import { getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
@@ -11,6 +11,8 @@ import { acceptsBuilding, buildingRank, policyForRun, snapshotBallotPolicy } fro
 import type { BallotPolicy } from './ballot-policy.js'
 import type { Booking } from '@prisma/client'
 import { maximizeBallotPlacements } from './ballot-matching.js'
+import { Client } from 'pg'
+import { env } from '../env.js'
 
 // Sentinel used to force a transaction rollback when a guarded updateMany
 // (status-conditioned write) matches 0 rows — thrown, never surfaced to a
@@ -18,11 +20,9 @@ import { maximizeBallotPlacements } from './ballot-matching.js'
 // leaving one committed and the other not.
 class BallotClaimLostError extends Error {}
 
-async function notifyBallotAdmins(
+async function ballotAdminIds(
   ballot: { buildingIds: string[]; floorIds: string[]; scopeAllBuildings: boolean },
-  ballotEntryId: string,
-  requiresApproval: boolean,
-): Promise<void> {
+): Promise<string[]> {
   const candidates = await prisma.user.findMany({
     where: {
       accountStatus: 'ACTIVE',
@@ -34,19 +34,16 @@ async function notifyBallotAdmins(
     },
     select: { id: true, globalRole: true },
   })
+  const ids: string[] = []
   for (const user of candidates) {
     if (user.globalRole !== 'SUPER_ADMIN') {
       if (ballot.scopeAllBuildings || (ballot.buildingIds.length === 0 && ballot.floorIds.length === 0)) continue
       const [buildings, floors] = await Promise.all([getManagedBuildingIds(user.id), getManagedFloorIds(user.id)])
       if (!ballot.buildingIds.every((id) => buildings.includes(id)) || !ballot.floorIds.every((id) => floors.includes(id))) continue
     }
-    await enqueueNotification({
-      type: NotificationType.BALLOT_PLACE_RELEASED,
-      userId: user.id,
-      ballotEntryId,
-      requiresApproval,
-    })
+    ids.push(user.id)
   }
+  return ids
 }
 
 /**
@@ -228,10 +225,11 @@ async function tryAssign(
     })
     if (!booking) return null
     return { bookingId: booking.id, startsAt, endsAt }
-  } catch {
+  } catch (err) {
     // Database-level backstop (booking_no_overlap) — same as any other
     // booking-creating path, treat as "this asset just became unavailable".
-    return null
+    if (isOverlapConstraintViolation(err)) return null
+    throw err
   }
 }
 
@@ -241,24 +239,30 @@ async function tryAssign(
  * time may have passed since the user entered). Winners get a real
  * CONFIRMED booking + BALLOT_WON notification; everyone left over joins a
  * waitlist in the same weighted draw order and is notified of their position.
- * Safe to call more than once for the same run (only OPEN runs are drawn;
- * calling it again on an already-DRAWN run is a no-op).
+ * Interrupted DRAWN runs retain their saved order and resume under a
+ * cross-process lock.
  */
 export async function runDrawForRun(runId: string, actorId: string | null = null): Promise<void> {
+  const lockClient = new Client({ connectionString: env.DATABASE_URL })
+  await lockClient.connect()
+  let hasLock = false
+  try {
+  const lock = await lockClient.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1, hashtext($2)) AS locked', [4250, runId])
+  hasLock = lock.rows[0]?.locked ?? false
+  if (!hasLock) return
   const run = await prisma.ballotRun.findUnique({
     where: { id: runId },
     include: { ballot: true, entries: { where: { status: 'ENTERED' } } },
   })
-  if (!run || run.status !== 'OPEN') return
+  if (!run || (run.status !== 'OPEN' && run.status !== 'DRAWN') || (run.status === 'DRAWN' && run.entries.length === 0)) return
 
-  // Mark DRAWN up front (not at the end) so a slow draw with many entrants
-  // can't be picked up by a second concurrent cron tick — findMany-then-
-  // updateMany would leave a window where both ticks see status: 'OPEN'.
-  const claimed = await prisma.ballotRun.updateMany({
-    where: { id: runId, status: 'OPEN' },
-    data: { status: 'DRAWN', drawnAt: new Date() },
-  })
-  if (claimed.count === 0) return
+  if (run.status === 'OPEN') {
+    const claimed = await prisma.ballotRun.updateMany({
+      where: { id: runId, status: 'OPEN' },
+      data: { status: 'DRAWN', drawnAt: new Date() },
+    })
+    if (claimed.count === 0) return
+  }
 
   const policy = policyForRun(run)
   const pool = await resolveBallotAssetPool(policy)
@@ -316,7 +320,20 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
     return 1 + streak * policy.weightIncrement
   }
 
-  const shuffledEntries = weightedShuffle(run.entries.map((entry) => ({ item: entry, weight: weightFor(entry.userId) })))
+  const shuffledEntries = run.entries.every((entry) => entry.drawOrder !== null)
+    ? [...run.entries].sort((a, b) => a.drawOrder! - b.drawOrder!)
+    : weightedShuffle(run.entries.map((entry) => ({ item: entry, weight: weightFor(entry.userId) })))
+
+  if (run.entries.some((entry) => entry.drawOrder === null)) {
+    const existingMax = await prisma.ballotEntry.findFirst({ where: { runId, drawOrder: { not: null } }, orderBy: { drawOrder: 'desc' }, select: { drawOrder: true } })
+    const offset = existingMax?.drawOrder ?? 0
+    await prisma.$transaction(async (tx) => {
+      for (const [index, entry] of shuffledEntries.entries()) {
+        if (entry.drawOrder !== null) continue
+        await tx.ballotEntry.updateMany({ where: { id: entry.id, status: 'ENTERED' }, data: { drawOrder: offset + index + 1 } })
+      }
+    }, { timeout: 300_000 })
+  }
 
   // Build eligible candidates once. Matching can move a flexible earlier
   // entrant to their second choice when that makes room for a strict entrant.
@@ -336,7 +353,10 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
 
   let wonCount = 0
   let lostCount = 0
-  let waitlistPosition = 0
+  const lastWaitlisted = await prisma.ballotEntry.findFirst({
+    where: { runId, waitlistPosition: { not: null } }, orderBy: { waitlistPosition: 'desc' }, select: { waitlistPosition: true },
+  })
+  let waitlistPosition = lastWaitlisted?.waitlistPosition ?? 0
   for (const [entryIndex, entry] of shuffledEntries.entries()) {
     // Re-check access — the user's group/role access may have changed
     // between entering and the draw closing.
@@ -431,6 +451,10 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
   })
 
   process.stdout.write(JSON.stringify({ level: 'info', msg: '[ballot] Drew run', runId, entrants: shuffledEntries.length }) + '\n')
+  } finally {
+    if (hasLock) await lockClient.query('SELECT pg_advisory_unlock($1, hashtext($2))', [4250, runId])
+    await lockClient.end()
+  }
 }
 
 /**
@@ -558,6 +582,7 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
   const booking = entry.booking
   const assetId = entry.assetId
   const policy = policyForRun(entry.run)
+  const adminIds = await ballotAdminIds(policy)
 
   // Guarded on status (status: 'CONFIRMED' / 'WON'), not a bare update-by-id
   // — the entry.status !== 'WON' check above reads via a plain findUnique
@@ -576,13 +601,19 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
   // real booking cancelled with nothing to show for it. Throwing on a lost
   // claim forces both updateMany calls to roll back together.
   const claimed = await prisma.$transaction(async (tx) => {
-    const bookingClaimed = await tx.booking.updateMany({ where: { id: booking.id, status: entry.status === 'OFFERED' ? 'BALLOT_OFFERED' : 'CONFIRMED' }, data: { status: 'CANCELLED' } })
+    await lockAssetForBooking(tx, assetId)
+    const bookingClaimed = await tx.booking.updateMany({ where: { id: booking.id, userId: entry.userId, status: entry.status === 'OFFERED' ? 'BALLOT_OFFERED' : 'CONFIRMED' }, data: { status: 'CANCELLED' } })
     const entryClaimed = await tx.ballotEntry.updateMany({
       where: { id: entry.id, status: entry.status, ...(expireOnly ? { offerExpiresAt: { lte: new Date() } } : {}) },
       data: { status: admin ? 'REVOKED' : expireOnly ? 'EXPIRED' : 'DECLINED', offerExpiresAt: null, releasePending: !entry.run.waitlistClosedAt },
     })
     if (bookingClaimed.count === 0 || entryClaimed.count === 0) {
       throw new BallotClaimLostError()
+    }
+    if (adminIds.length > 0) {
+      await tx.notificationOutbox.createMany({ data: adminIds.map((adminId) => ({
+        payload: { type: NotificationType.BALLOT_PLACE_RELEASED, userId: adminId, ballotEntryId: entry.id, requiresApproval: !policy.autoPromoteWaitlist },
+      })) })
     }
     return true
   }).catch((err) => {
@@ -611,8 +642,8 @@ export async function declineBallotEntry(entryId: string, userId: string, admin 
   if (expireOnly) {
     await enqueueNotification({ type: NotificationType.BALLOT_OFFER_EXPIRED, userId: entry.userId, ballotEntryId: entry.id })
   }
-  await notifyBallotAdmins(policy, entry.id, !policy.autoPromoteWaitlist && !liveRun?.waitlistClosedAt).catch((err) => {
-    process.stderr.write(JSON.stringify({ level: 'error', msg: '[ballot] Failed to alert admins about released place', entryId, err: String(err) }) + '\n')
+  await drainNotificationOutbox().catch((err) => {
+    process.stderr.write(JSON.stringify({ level: 'error', msg: '[ballot] Admin alerts queued for retry', entryId, err: String(err) }) + '\n')
   })
 
   if (policy.autoPromoteWaitlist) await fillAutomaticRelease(entry.id, userId)
@@ -1009,7 +1040,10 @@ export async function handleBallotOpenRegistration(): Promise<void> {
 /** Cron: draw every run whose registration has closed. */
 export async function handleBallotDraw(): Promise<void> {
   const dueRuns = await prisma.ballotRun.findMany({
-    where: { status: 'OPEN', registrationClosesAt: { lte: new Date() } },
+    where: {
+      registrationClosesAt: { lte: new Date() },
+      OR: [{ status: 'OPEN' }, { status: 'DRAWN', entries: { some: { status: 'ENTERED' } } }],
+    },
     select: { id: true },
   })
   for (const run of dueRuns) {

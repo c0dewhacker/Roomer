@@ -172,6 +172,12 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     const newBuildingIds = result.data.buildingIds ?? existing.buildingIds
     const newFloorIds = result.data.floorIds ?? existing.floorIds
     const newScopeAllBuildings = result.data.scopeAllBuildings ?? existing.scopeAllBuildings
+    const slotDurationDays = result.data.slotDurationDays ?? existing.slotDurationDays
+    const slotStartTime = result.data.slotStartTime ?? existing.slotStartTime
+    const slotEndTime = result.data.slotEndTime ?? existing.slotEndTime
+    if (slotDurationDays === 1 && slotStartTime >= slotEndTime) {
+      return reply.status(400).send({ error: { message: 'slotStartTime must be before slotEndTime for a one-day ballot', code: 'VALIDATION_ERROR' } })
+    }
     // createBallotSchema refines "at least one building or floor, unless
     // scopeAllBuildings"; updateBallotSchema can't express that on its own
     // because PATCH is partial (the rule is only decidable against the merged
@@ -482,7 +488,7 @@ export async function ballotRoutes(fastify: FastifyInstance): Promise<void> {
     // mean X itself is closed; the stricter `<` here left a one-instant
     // window where a request landing at exactly that millisecond could be
     // accepted into a run the sweep already considers ready to draw.
-    if (run.status !== 'OPEN' || run.registrationClosesAt <= new Date()) {
+    if (run.status !== 'OPEN' || run.ballot.status !== 'ACTIVE' || run.registrationOpensAt > new Date() || run.registrationClosesAt <= new Date()) {
       return reply.status(409).send({ error: { message: 'Registration is not open for this run', code: 'REGISTRATION_CLOSED' } })
     }
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN

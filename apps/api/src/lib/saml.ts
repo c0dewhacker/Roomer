@@ -1,54 +1,45 @@
 import { SAML, ValidateInResponseTo, type CacheProvider } from '@node-saml/node-saml'
-import { findAuthConfig } from './prisma.js'
+import { findAuthConfig, prisma } from './prisma.js'
 import type { GroupMapping } from './group-mapping.js'
 
 /**
- * AuthnRequest-ID cache backing validateInResponseTo below. buildSaml() is
- * called fresh on every /saml/authorize and /saml/callback request — without
- * a cache instance shared across both, each call would construct its own
- * cacheProvider default (or, without this module, none at all), so the ID
- * saved at /authorize would never be visible to /callback and
- * validateInResponseTo would reject every response. Single-process only
- * (matches the library's own default in-memory provider's documented
- * limitation) — a multi-replica deployment needs a shared store instead, but
- * this is still strictly better than the no-replay-protection state before.
+ * AuthnRequest IDs must be visible across API replicas and consumed once.
+ * The database-backed provider also survives a process restart between
+ * authorize and callback.
  */
-class InMemoryAuthnRequestCache implements CacheProvider {
-  private readonly entries = new Map<string, { value: string; createdAt: number }>()
-  private readonly ttlMs: number
-
-  constructor(ttlMs: number) {
-    this.ttlMs = ttlMs
-  }
-
-  private prune(): void {
-    const cutoff = Date.now() - this.ttlMs
-    for (const [key, item] of this.entries) {
-      if (item.createdAt < cutoff) this.entries.delete(key)
-    }
-  }
-
+export class DatabaseAuthnRequestCache implements CacheProvider {
   async saveAsync(key: string, value: string): Promise<{ value: string; createdAt: number } | null> {
-    this.prune()
-    const item = { value, createdAt: Date.now() }
-    this.entries.set(key, item)
-    return item
+    const createdAt = Date.now()
+    await prisma.samlRequest.deleteMany({ where: { expiresAt: { lt: new Date() } } })
+    await prisma.samlRequest.upsert({
+      where: { id: key },
+      create: { id: key, value, expiresAt: new Date(createdAt + 10 * 60 * 1000) },
+      update: { value, expiresAt: new Date(createdAt + 10 * 60 * 1000) },
+    })
+    return { value, createdAt }
   }
 
   async getAsync(key: string): Promise<string | null> {
-    this.prune()
-    return this.entries.get(key)?.value ?? null
+    const row = await prisma.samlRequest.findUnique({ where: { id: key } })
+    return row && row.expiresAt > new Date() ? row.value : null
   }
 
   async removeAsync(key: string | null): Promise<string | null> {
     if (!key) return null
-    const item = this.entries.get(key)
-    this.entries.delete(key)
-    return item?.value ?? null
+    const rows = await prisma.$queryRaw<Array<{ value: string }>>`
+      DELETE FROM "SamlRequest" WHERE id = ${key} AND "expiresAt" > NOW() RETURNING value
+    `
+    return rows[0]?.value ?? null
+  }
+
+  // node-saml 5.2+ calls this once when validating InResponseTo. A separate
+  // getAsync/removeAsync pair allows two replicas to accept one response.
+  async consumeAsync(key: string): Promise<string | null> {
+    return this.removeAsync(key)
   }
 }
 
-const samlAuthnRequestCache = new InMemoryAuthnRequestCache(10 * 60 * 1000)
+const samlAuthnRequestCache = new DatabaseAuthnRequestCache()
 
 export interface SamlConfig {
   entryPoint: string

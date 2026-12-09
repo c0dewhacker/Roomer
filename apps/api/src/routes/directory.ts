@@ -1,14 +1,14 @@
 import type { FastifyInstance } from 'fastify'
 import type { User } from '@prisma/client'
 import { prisma } from '../lib/prisma.js'
-import { GlobalRole } from '@roomer/shared'
+import { GlobalRole, calendarDateSchema } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { zonedWallClockToUtc } from '../lib/timezone.js'
 import { z } from 'zod'
 
 const querySchema = z.object({
   search: z.string().trim().max(255).optional(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD').optional(),
+  date: calendarDateSchema.optional(),
   buildingId: z.string().min(1).optional(),
   floorId: z.string().min(1).optional(),
 })
@@ -178,7 +178,14 @@ export async function directoryRoutes(fastify: FastifyInstance): Promise<void> {
         ] }] }
       : visibility
 
-    const bookingsCandidates = await prisma.booking.findMany({
+    const bookings = [] as Array<{
+      startsAt: Date; endsAt: Date;
+      user: { id: string; displayName: string; email: string };
+      asset: AssetLocation;
+    }>
+    let offset = 0
+    while (bookings.length < PER_QUERY_CAP) {
+      const bookingsCandidates = await prisma.booking.findMany({
       where: {
         status: 'CONFIRMED',
         startsAt: { lt: dayEndApprox },
@@ -191,12 +198,11 @@ export async function directoryRoutes(fastify: FastifyInstance): Promise<void> {
         user: { select: { id: true, displayName: true, email: true } },
         asset: { select: assetLocationSelect },
       },
-      // Over-fetch relative to PER_QUERY_CAP since the ±14h DB window is
-      // deliberately wider than any single building's actual local day —
-      // trimmed back down to PER_QUERY_CAP after the precise per-booking
-      // filter below.
-      take: PER_QUERY_CAP * 2,
-    })
+        orderBy: { id: 'asc' },
+        skip: offset,
+        take: PER_QUERY_CAP,
+      })
+      offset += bookingsCandidates.length
 
     // Precise filter: does this booking overlap the REQUESTED calendar date
     // in ITS OWN building's timezone (same buildingTimezone ?? org-default
@@ -204,14 +210,16 @@ export async function directoryRoutes(fastify: FastifyInstance): Promise<void> {
     // resolvedTimezone shown to the user always agree)? A fixed UTC window
     // alone can't do this correctly across buildings in different
     // timezones — see the ±14h DB pre-filter comment above for why.
-    const bookings = bookingsCandidates
-      .filter((b) => {
+      for (const b of bookingsCandidates) {
         const tz = b.asset.floor?.building?.timezone ?? orgDefaultTimezone
         const localDayStart = zonedWallClockToUtc(year, month, day, 0, 0, tz)
-        const localDayEnd = new Date(localDayStart.getTime() + 24 * 60 * 60 * 1000)
-        return b.startsAt < localDayEnd && b.endsAt > localDayStart
-      })
-      .slice(0, PER_QUERY_CAP)
+        const nextDate = new Date(Date.UTC(year, month - 1, day + 1))
+        const localDayEnd = zonedWallClockToUtc(nextDate.getUTCFullYear(), nextDate.getUTCMonth() + 1, nextDate.getUTCDate(), 0, 0, tz)
+        if (b.startsAt < localDayEnd && b.endsAt > localDayStart) bookings.push(b)
+        if (bookings.length === PER_QUERY_CAP) break
+      }
+      if (bookingsCandidates.length < PER_QUERY_CAP) break
+    }
 
     const bookedUserIds = [...new Set(bookings.map((b) => b.user.id))]
 

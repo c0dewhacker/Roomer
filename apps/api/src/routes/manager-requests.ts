@@ -33,6 +33,12 @@ const reviewRequestSchema = z.object({
   reviewNote: z.string().max(1000).optional(),
 })
 
+const listQuerySchema = z.object({
+  status: z.union([z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED']), z.literal('all')]).optional(),
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+})
+
 // Same resolvedTimezone convention as every other list endpoint in this
 // codebase (bookings.ts, queue.ts, ballots.ts) — without it, createdAt/
 // expiresAt/reviewedAt on this page rendered in the reviewer's own browser
@@ -142,6 +148,8 @@ export async function managerRequestRoutes(fastify: FastifyInstance): Promise<vo
   // a BUILDING_ADMIN sees only requests for floors in buildings they manage.
   // Neither role → forbidden, same as every other admin-listing endpoint.
   fastify.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
+    const parsed = listQuerySchema.safeParse(request.query)
+    if (!parsed.success) return reply.status(400).send({ error: { message: 'Invalid query parameters', code: 'VALIDATION_ERROR', details: parsed.error.flatten() } })
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
     let buildingIds: string[] | null = null
     if (!isSuperAdmin) {
@@ -151,15 +159,16 @@ export async function managerRequestRoutes(fastify: FastifyInstance): Promise<vo
       }
     }
 
-    const statusParam = (request.query as { status?: string }).status
-    const status = statusParam && statusParam !== 'all' ? (statusParam as 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXPIRED') : undefined
+    const status = parsed.data.status !== 'all' ? parsed.data.status : undefined
 
     const requests = await prisma.floorManagerRequest.findMany({
       where: {
         ...(status ? { status } : {}),
         ...(buildingIds ? { floor: { buildingId: { in: buildingIds } } } : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: parsed.data.offset,
+      take: parsed.data.limit,
       include: {
         user: { select: { id: true, displayName: true, email: true } },
         floor: { select: { id: true, name: true, building: { select: { id: true, name: true } } } },

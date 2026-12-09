@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { managerRequestsApi } from '../lib/api'
 import type { ManagerRequestStatus } from '../types'
@@ -12,10 +12,12 @@ export function useMyManagerRequests() {
 }
 
 export function useManagerRequestsAdmin(status?: ManagerRequestStatus | 'all') {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: ['manager-requests', 'admin', status ?? 'all'],
-    queryFn: () => managerRequestsApi.list(status),
-    select: (res) => res.data,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => managerRequestsApi.list(status, pageParam),
+    getNextPageParam: (lastPage, pages) => lastPage.data.length === 100 ? pages.length * 100 : undefined,
+    select: (res) => res.pages.flatMap((page) => page.data),
     // canReview admits SUPER_ADMIN or ANY building admin of that building —
     // two reviewers can easily have this page open at once, and without
     // polling, one reviewer's list never learns the other already

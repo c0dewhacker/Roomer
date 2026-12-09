@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { GlobalRole, QrCheckInMode } from '@roomer/shared'
+import { GlobalRole, QrCheckInMode, clockTimeSchema } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { requireGlobalRole } from '../middleware/requireRole.js'
 import { env } from '../env.js'
@@ -117,8 +117,8 @@ const updateOrgSchema = z.object({
   // })` works fine. Without the explicit allowance, saving ANY org setting
   // 400'd the moment the form round-tripped the untouched default back.
   defaultTimezone: z.string().refine((v) => v === 'UTC' || Intl.supportedValuesOf('timeZone').includes(v), 'Not a recognised IANA timezone').optional(),
-  workingHoursStart: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  workingHoursEnd: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  workingHoursStart: clockTimeSchema.optional(),
+  workingHoursEnd: clockTimeSchema.optional(),
   enforceWorkingHours: z.boolean().optional(),
   // Weighted-ballot priority (see #270) — off by default, purely additive to
   // the existing uniform-random draw when disabled.
@@ -303,6 +303,11 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
       const org = await prisma.organisation.findFirst({ select: orgSettingsSelect })
       if (!org) {
         return reply.status(404).send({ error: { message: 'Organisation not found', code: 'NOT_FOUND' } })
+      }
+      const nextStart = result.data.workingHoursStart ?? org.workingHoursStart
+      const nextEnd = result.data.workingHoursEnd ?? org.workingHoursEnd
+      if (nextStart >= nextEnd) {
+        return reply.status(400).send({ error: { message: 'Working hours must end after they start', code: 'VALIDATION_ERROR' } })
       }
       const updated = await prisma.organisation.update({ where: { id: org.id }, data: result.data, select: orgSettingsSelect })
       await recordAuditLog(prisma, {

@@ -1,6 +1,5 @@
 import { z } from 'zod'
-
-const wallClockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a valid HH:MM time')
+import { clockTimeSchema } from './calendar.js'
 
 // .trim() before .min(1) on name — see schemas/department.ts for why.
 export const createBallotSchema = z.object({
@@ -25,8 +24,8 @@ export const createBallotSchema = z.object({
   // shortest month if higher were allowed.
   dayOfMonth: z.number().int().min(1).max(28).optional(),
   registrationWindowHours: z.number().int().min(1).max(24 * 30).default(72),
-  slotStartTime: wallClockTime.default('00:00'),
-  slotEndTime: wallClockTime.default('23:59'),
+  slotStartTime: clockTimeSchema.default('00:00'),
+  slotEndTime: clockTimeSchema.default('23:59'),
   slotLeadDays: z.number().int().min(0).max(90).default(1),
   slotDurationDays: z.number().int().min(1).max(90).default(1),
   autoPromoteWaitlist: z.boolean().default(true),
@@ -53,8 +52,8 @@ export const createBallotSchema = z.object({
   (d) => d.frequency !== 'MONTHLY' || d.dayOfMonth !== undefined,
   { message: 'dayOfMonth is required for monthly ballots', path: ['dayOfMonth'] },
 ).refine(
-  (d) => d.slotDurationDays > 1 || d.slotEndTime > d.slotStartTime,
-  { message: 'End time must be after start time for a one-day slot', path: ['slotEndTime'] },
+  (d) => d.slotDurationDays > 1 || d.slotStartTime < d.slotEndTime,
+  { message: 'slotStartTime must be before slotEndTime for a one-day ballot', path: ['slotEndTime'] },
 )
 
 export const updateBallotSchema = z.object({
@@ -67,8 +66,8 @@ export const updateBallotSchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6).nullable().optional(),
   dayOfMonth: z.number().int().min(1).max(28).nullable().optional(),
   registrationWindowHours: z.number().int().min(1).max(24 * 30).optional(),
-  slotStartTime: wallClockTime.optional(),
-  slotEndTime: wallClockTime.optional(),
+  slotStartTime: clockTimeSchema.optional(),
+  slotEndTime: clockTimeSchema.optional(),
   slotLeadDays: z.number().int().min(0).max(90).optional(),
   slotDurationDays: z.number().int().min(1).max(90).optional(),
   autoPromoteWaitlist: z.boolean().optional(),

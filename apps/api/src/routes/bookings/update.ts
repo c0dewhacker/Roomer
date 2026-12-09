@@ -76,6 +76,9 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
     // before the asset became disabled/restricted/reassigned could be rolled
     // forward indefinitely by rescheduling, since only overlap was re-checked.
     if (timeChanged) {
+      if (await prisma.ballotEntry.findFirst({ where: { bookingId: id, status: 'WON' }, select: { id: true } })) {
+        return reply.status(409).send({ error: { message: 'Ballot bookings cannot be rescheduled; decline the ballot place instead', code: 'BALLOT_BOOKING_LOCKED' } })
+      }
       // A pending swap trades this exact time slot for another booking's —
       // moving the time out from under it lets swap-accept silently move the
       // swap partner onto a slot they never agreed to (the accept handler
@@ -124,6 +127,9 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
           throw new BookingConflictError('BOOKING_CHANGED', 'This booking changed while you were editing. Reload and try again.')
         }
         if (timeChanged) {
+          if (await tx.ballotEntry.findFirst({ where: { bookingId: id, status: 'WON' }, select: { id: true } })) {
+            throw new BookingConflictError('BALLOT_BOOKING_LOCKED', 'Ballot bookings cannot be rescheduled')
+          }
           const gate = await assertBookable(tx, { id: booking.userId, globalRole: booking.user.globalRole }, booking.assetId, newStartsAt, newEndsAt)
           if (!gate.ok) throw new BookingConflictError(gate.code, gate.message)
           const [swap, transfer] = await Promise.all([

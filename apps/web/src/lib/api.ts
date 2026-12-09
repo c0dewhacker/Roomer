@@ -986,8 +986,8 @@ export const managerRequestsApi = {
     api.post<{ data: FloorManagerRequest }>('/manager-requests', { floorId, note }),
   mine: () => api.get<{ data: FloorManagerRequest[] }>('/manager-requests/mine'),
   // Admin dashboard — scoped server-side to what the caller can review (Super Admin: all, Building Admin: their buildings only).
-  list: (status?: ManagerRequestStatus | 'all') =>
-    api.get<{ data: FloorManagerRequest[] }>(`/manager-requests${status ? `?status=${status}` : ''}`),
+  list: (status?: ManagerRequestStatus | 'all', offset = 0, limit = 100) =>
+    api.get<{ data: FloorManagerRequest[] }>(`/manager-requests?status=${status ?? 'all'}&offset=${offset}&limit=${limit}`),
   approve: (id: string) => api.post<{ data: { ok: true } }>(`/manager-requests/${id}/approve`, {}),
   reject: (id: string, reviewNote?: string) =>
     api.post<{ data: { ok: true } }>(`/manager-requests/${id}/reject`, { reviewNote }),

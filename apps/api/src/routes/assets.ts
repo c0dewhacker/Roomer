@@ -370,7 +370,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: category })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Category not found', code: 'NOT_FOUND' } })
       }
     },
@@ -1053,6 +1054,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           // need this lock too — same rule every other booking-creating path
           // (POST /bookings, reschedule, recurring, queue claim) enforces.
           await lockUserForBookingQuota(tx, first.userId)
+          const currentQuota = await assertUnderBookingQuota(tx, first.userId, first.user.globalRole === GlobalRole.SUPER_ADMIN)
+          if (!currentQuota.ok) throw new ZoneGroupConflictError(currentQuota.code, currentQuota.message)
           if (await checkZoneGroupOverlap(tx, first.userId, id, first.wantedStartsAt, first.wantedEndsAt)) {
             throw new ZoneGroupConflictError('ZONE_GROUP_CONFLICT', 'This user already has a booking in the same zone group for this time')
           }
@@ -1687,7 +1690,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       const before = await prisma.asset.findUnique({ where: { id }, select: { name: true, categoryId: true, floorId: true, primaryZoneId: true } })
       try {
         await prisma.asset.delete({ where: { id } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Asset not found', code: 'NOT_FOUND' } })
       }
       await recordAuditLog(prisma, {
@@ -1843,7 +1847,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           }
         }
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Assignment not found', code: 'NOT_FOUND' } })
       }
     },
@@ -1967,7 +1972,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({
           error: { message: 'Allow list entry not found', code: 'NOT_FOUND' },
         })
@@ -2112,7 +2118,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           before: { assetId: id, zoneId },
           ipAddress: request.ip,
         }, request.log)
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Zone membership not found', code: 'NOT_FOUND' } })
       }
 
