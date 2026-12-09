@@ -5,7 +5,7 @@ import { requireAuth } from '../middleware/requireAuth.js'
 import { z } from 'zod'
 import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable } from '../lib/queue.js'
 import { dispatchWebhook } from '../lib/webhook.js'
-import { assertBookable, isWithinAdvanceBookingWindow, lockAssetForBooking, lockUserForBookingQuota, checkZoneGroupOverlap, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
+import { assertBookable, isWithinAdvanceBookingWindow, lockAssetForBooking, lockUserForBookingQuota, checkZoneGroupOverlap, hasBlockingOverlap, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
 import { resolveBuildingTimezone, zonedWallClockToUtc, localDateStr } from '../lib/timezone.js'
 import { getBuildingAdminUserIds, getFloorManagerUserIds } from '../middleware/requireRole.js'
 import { recordAuditLog } from '../lib/audit.js'
@@ -186,19 +186,10 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
 
         // Check all slots for conflicts atomically
         for (const slot of slots) {
-          const conflict = await tx.booking.findFirst({
-            where: {
-              assetId,
-              status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] },
-              startsAt: { lt: slot.endsAt },
-              endsAt: { gt: slot.startsAt },
-            },
-            select: { id: true, startsAt: true },
-          })
-          if (conflict) {
+          if (await hasBlockingOverlap(tx, assetId, slot.startsAt, slot.endsAt)) {
             throw Object.assign(new Error('CONFLICT'), {
               code: 'BOOKING_CONFLICT',
-              conflictAt: conflict.startsAt.toISOString().split('T')[0],
+              conflictAt: slot.startsAt.toISOString().split('T')[0],
             })
           }
           // A recurring series is exempt from booking-quota enforcement (it
@@ -352,7 +343,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
       include: {
         asset: { select: { id: true, name: true, bookingLabel: true, floor: { select: { name: true, building: { select: { name: true } } } } } },
         bookings: {
-          where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gte: new Date() } },
+          where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gte: new Date() } },
           select: { id: true, startsAt: true, endsAt: true, status: true },
           orderBy: { startsAt: 'asc' },
         },
@@ -537,19 +528,10 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
           await lockUserForBookingQuota(tx, freshRule.userId)
 
           for (const slot of slots) {
-            const conflict = await tx.booking.findFirst({
-              where: {
-                assetId: freshRule.assetId,
-                status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] },
-                startsAt: { lt: slot.endsAt },
-                endsAt: { gt: slot.startsAt },
-              },
-              select: { id: true, startsAt: true },
-            })
-            if (conflict) {
+            if (await hasBlockingOverlap(tx, freshRule.assetId, slot.startsAt, slot.endsAt)) {
               throw Object.assign(new Error('CONFLICT'), {
                 code: 'BOOKING_CONFLICT',
-                conflictAt: conflict.startsAt.toISOString().split('T')[0],
+                conflictAt: slot.startsAt.toISOString().split('T')[0],
               })
             }
             if (await checkZoneGroupOverlap(tx, freshRule.userId, freshRule.assetId, slot.startsAt, slot.endsAt)) {
@@ -627,7 +609,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
         // a genuinely future occurrence past the new end date is dropped.
         const now = new Date()
         const droppedBookings = await tx.booking.findMany({
-          where: { recurringRuleId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gte: cutoff, gt: now } },
+          where: { recurringRuleId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gte: cutoff, gt: now } },
           select: { id: true, assetId: true, startsAt: true, endsAt: true },
         })
         await tx.booking.updateMany({
@@ -816,7 +798,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
     // approve only checks the individual booking's own status, not whether
     // its parent rule is still ACTIVE.
     const futureBookings = await prisma.booking.findMany({
-      where: { recurringRuleId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { gt: now } },
+      where: { recurringRuleId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { gt: now } },
       select: { id: true, assetId: true, startsAt: true, endsAt: true },
     })
 

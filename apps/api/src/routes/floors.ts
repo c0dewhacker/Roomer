@@ -823,7 +823,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           // so it must show as occupied here too — otherwise the floor plan
           // shows a slot as available when booking it would immediately hit
           // the booking_no_overlap exclusion constraint / hasBlockingOverlap.
-          status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] },
+          status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] },
           startsAt: { lt: dayEnd },
           endsAt: { gt: dayStart },
         },
@@ -923,6 +923,14 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
 
     // Build a map of assetId → count of WAITING queue entries for the requested period
     const allAssetIds = mergedZones.flatMap((z) => z.assets.map((a) => a.id))
+    const heldPlaces = await prisma.ballotEntry.findMany({
+      where: {
+        assetId: { in: allAssetIds }, releasePending: true,
+        booking: { startsAt: { lt: dayEnd }, endsAt: { gt: dayStart } },
+      },
+      select: { assetId: true },
+    })
+    const heldAssetIds = new Set(heldPlaces.map((place) => place.assetId))
     const queueDepthRows = await prisma.queueEntry.groupBy({
       by: ['assetId'],
       where: {
@@ -967,7 +975,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           bookingStatus = 'disabled'
         } else if (myBooking) {
           bookingStatus = myBooking.status === 'PENDING_APPROVAL' ? 'mine_pending' : 'mine'
-        } else if (othersBookings.length > 0) {
+        } else if (othersBookings.length > 0 || heldAssetIds.has(asset.id)) {
           if (myQueueEntry?.status === 'PROMOTED') {
             bookingStatus = 'promoted'
           } else if (myQueueEntry?.status === 'WAITING') {

@@ -2,7 +2,7 @@ export type GlobalRole = 'SUPER_ADMIN' | 'USER'
 export type BookableStatus = 'OPEN' | 'RESTRICTED' | 'ASSIGNED' | 'DISABLED'
 /** @deprecated Use BookableStatus instead */
 export type DeskStatus = BookableStatus
-export type BookingStatus = 'CONFIRMED' | 'CANCELLED' | 'COMPLETED' | 'PENDING_APPROVAL'
+export type BookingStatus = 'CONFIRMED' | 'BALLOT_OFFERED' | 'CANCELLED' | 'COMPLETED' | 'PENDING_APPROVAL'
 export type QueueEntryStatus = 'WAITING' | 'PROMOTED' | 'CLAIMED' | 'EXPIRED' | 'CANCELLED'
 export type AssetBookingStatus = 'available' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
 /** @deprecated Use AssetBookingStatus instead */
@@ -198,7 +198,7 @@ export interface RecurringBookingRule {
 export type BallotFrequency = 'ONCE' | 'WEEKLY' | 'MONTHLY'
 export type BallotStatus = 'ACTIVE' | 'PAUSED' | 'CANCELLED'
 export type BallotRunStatus = 'OPEN' | 'DRAWN' | 'CANCELLED'
-export type BallotEntryStatus = 'ENTERED' | 'WON' | 'DECLINED' | 'LOST' | 'WAITLISTED' | 'REVOKED'
+export type BallotEntryStatus = 'ENTERED' | 'OFFERED' | 'WON' | 'DECLINED' | 'LOST' | 'WAITLISTED' | 'REVOKED' | 'WITHDRAWN' | 'CANCELLED' | 'EXPIRED'
 
 /** A recurring or one-off random-allocation draw for scarce assets — see #159. */
 export interface Ballot {
@@ -218,10 +218,24 @@ export interface Ballot {
   slotLeadDays: number
   slotDurationDays: number
   autoPromoteWaitlist: boolean
+  allowOutOfOrderPromotion: boolean
+  allowExtraAssetPromotion: boolean
+  preferenceMode: 'DISABLED' | 'OPTIONAL' | 'REQUIRED'
+  allowUnlistedFallback: boolean
+  allocationStrategy: 'PRIORITY_FIRST' | 'MAXIMIZE_PLACEMENTS'
+  winnerResponse: 'IMMEDIATE' | 'OFFER'
+  offerWindowHours: number
+  waitlistCloseHoursBeforeStart: number
+  weightingEnabled: boolean
+  weightingSource: 'ORGANISATION' | 'BALLOT'
+  weightIncrement: number
+  weightCapStreak: number
+  weightScope: 'PER_BALLOT' | 'GLOBAL'
   status: BallotStatus
   createdAt: string
   updatedAt: string
   _count?: { runs: number }
+  pendingReleaseCount?: number
 }
 
 /** One concrete occurrence of a Ballot — its own registration window, draw, and results. */
@@ -234,11 +248,15 @@ export interface BallotRun {
   slotEndsAt: string
   status: BallotRunStatus
   drawnAt: string | null
+  waitlistClosedAt?: string | null
+  rules?: Partial<Ballot> | null
   createdAt: string
   ballot?: Ballot
   myEntry?: BallotEntry | null
   _count?: { entries: number }
+  pendingReleaseCount?: number
   poolSize?: number
+  availableBuildings?: Array<{ id: string; name: string }>
   entries?: BallotEntry[]
 }
 
@@ -251,6 +269,11 @@ export interface BallotEntry {
   assetId: string | null
   bookingId: string | null
   waitlistPosition: number | null
+  preferredBuildingIds: string[]
+  preferredBuildingNames?: string[]
+  allowOtherBuildings: boolean
+  offerExpiresAt: string | null
+  releasePending: boolean
   currentWaitlistPosition?: number | null
   createdAt: string
   run?: BallotRun & { ballot: { id: string; name: string } }

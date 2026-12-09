@@ -29,6 +29,19 @@ export const createBallotSchema = z.object({
   slotLeadDays: z.number().int().min(0).max(90).default(1),
   slotDurationDays: z.number().int().min(1).max(90).default(1),
   autoPromoteWaitlist: z.boolean().default(true),
+  allowOutOfOrderPromotion: z.boolean().default(true),
+  allowExtraAssetPromotion: z.boolean().default(true),
+  preferenceMode: z.enum(['DISABLED', 'OPTIONAL', 'REQUIRED']).default('DISABLED'),
+  allowUnlistedFallback: z.boolean().default(false),
+  allocationStrategy: z.enum(['PRIORITY_FIRST', 'MAXIMIZE_PLACEMENTS']).default('PRIORITY_FIRST'),
+  winnerResponse: z.enum(['IMMEDIATE', 'OFFER']).default('IMMEDIATE'),
+  offerWindowHours: z.number().int().min(1).max(168).default(24),
+  waitlistCloseHoursBeforeStart: z.number().int().min(0).max(168).default(0),
+  weightingEnabled: z.boolean().default(false),
+  weightingSource: z.enum(['ORGANISATION', 'BALLOT']).default('ORGANISATION'),
+  weightIncrement: z.number().min(0).max(5).default(0.2),
+  weightCapStreak: z.number().int().min(1).max(50).default(5),
+  weightScope: z.enum(['PER_BALLOT', 'GLOBAL']).default('PER_BALLOT'),
 }).refine(
   (d) => d.scopeAllBuildings || d.buildingIds.length > 0 || d.floorIds.length > 0,
   { message: 'Select at least one building or floor, or scope this ballot to all buildings', path: ['buildingIds'] },
@@ -45,6 +58,7 @@ export const createBallotSchema = z.object({
 
 export const updateBallotSchema = z.object({
   name: z.string().trim().min(1).max(255).optional(),
+  frequency: z.enum(['ONCE', 'WEEKLY', 'MONTHLY']).optional(),
   buildingIds: z.array(z.string().min(1)).optional(),
   floorIds: z.array(z.string().min(1)).optional(),
   scopeAllBuildings: z.boolean().optional(),
@@ -57,7 +71,27 @@ export const updateBallotSchema = z.object({
   slotLeadDays: z.number().int().min(0).max(90).optional(),
   slotDurationDays: z.number().int().min(1).max(90).optional(),
   autoPromoteWaitlist: z.boolean().optional(),
+  allowOutOfOrderPromotion: z.boolean().optional(),
+  allowExtraAssetPromotion: z.boolean().optional(),
+  preferenceMode: z.enum(['DISABLED', 'OPTIONAL', 'REQUIRED']).optional(),
+  allowUnlistedFallback: z.boolean().optional(),
+  allocationStrategy: z.enum(['PRIORITY_FIRST', 'MAXIMIZE_PLACEMENTS']).optional(),
+  winnerResponse: z.enum(['IMMEDIATE', 'OFFER']).optional(),
+  offerWindowHours: z.number().int().min(1).max(168).optional(),
+  waitlistCloseHoursBeforeStart: z.number().int().min(0).max(168).optional(),
+  weightingEnabled: z.boolean().optional(),
+  weightingSource: z.enum(['ORGANISATION', 'BALLOT']).optional(),
+  weightIncrement: z.number().min(0).max(5).optional(),
+  weightCapStreak: z.number().int().min(1).max(50).optional(),
+  weightScope: z.enum(['PER_BALLOT', 'GLOBAL']).optional(),
   status: z.enum(['ACTIVE', 'PAUSED', 'CANCELLED']).optional(),
+})
+
+export const enterBallotSchema = z.object({
+  preferredBuildingIds: z.array(z.string().min(1)).max(100).default([]),
+  allowOtherBuildings: z.boolean().default(true),
+}).refine((data) => new Set(data.preferredBuildingIds).size === data.preferredBuildingIds.length, {
+  message: 'Choose each building only once', path: ['preferredBuildingIds'],
 })
 
 export type CreateBallotInput = z.infer<typeof createBallotSchema>

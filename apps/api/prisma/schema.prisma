@@ -27,23 +27,6 @@ model SamlRequest {
   @@index([expiresAt])
 }
 
-/// A declined ballot place awaiting manual admin promotion. It blocks normal
-/// bookings until an admin assigns it or the slot has elapsed.
-model BallotRelease {
-  id        String   @id @default(cuid())
-  runId     String
-  assetId   String
-  startsAt  DateTime
-  endsAt    DateTime
-  createdAt DateTime @default(now())
-
-  run   BallotRun @relation(fields: [runId], references: [id], onDelete: Cascade)
-  asset Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
-
-  @@index([assetId, startsAt, endsAt])
-  @@index([runId])
-}
-
 /// Notification jobs committed with critical mutations and retried until
 /// pg-boss accepts them. At-least-once delivery is intentional.
 model NotificationOutbox {
@@ -105,6 +88,9 @@ enum BookableStatus {
 
 enum BookingStatus {
   CONFIRMED
+  /// Reserved for an unaccepted ballot offer. Blocks overlaps but stays out
+  /// of the user's ordinary confirmed-booking list until accepted.
+  BALLOT_OFFERED
   CANCELLED
   COMPLETED
   /// Awaiting approver decision (see #74). Holds the slot exactly like
@@ -148,11 +134,36 @@ enum BallotRunStatus {
 
 enum BallotEntryStatus {
   ENTERED
+  OFFERED
   WON
   DECLINED
   LOST
   WAITLISTED
   REVOKED
+  WITHDRAWN
+  CANCELLED
+  EXPIRED
+}
+
+enum BallotAllocationStrategy {
+  PRIORITY_FIRST
+  MAXIMIZE_PLACEMENTS
+}
+
+enum BallotWinnerResponse {
+  IMMEDIATE
+  OFFER
+}
+
+enum BallotPreferenceMode {
+  DISABLED
+  OPTIONAL
+  REQUIRED
+}
+
+enum BallotWeightingSource {
+  ORGANISATION
+  BALLOT
 }
 
 /// Whether a user's weighted-ballot consecutive-loss streak (see
@@ -212,6 +223,11 @@ enum NotificationType {
   BALLOT_WON
   BALLOT_LOST
   BALLOT_PLACE_RELEASED
+  BALLOT_OFFERED
+  BALLOT_WAITLIST_CLOSED
+  BALLOT_RUN_CANCELLED
+  BALLOT_OFFER_EXPIRED
+  BALLOT_WAITLIST_REVOKED
 }
 
 /// DISABLED: no QR functionality shown/generated for the scope.
@@ -589,7 +605,6 @@ model Asset {
   recurringBookingRules RecurringBookingRule[]
   favouritedBy          UserFavouriteAsset[]
   ballotEntries         BallotEntry[]
-  ballotReleases        BallotRelease[]
 
   @@index([floorId])
   @@index([primaryZoneId])
@@ -1073,6 +1088,19 @@ model Ballot {
   slotDurationDays Int            @default(1)
   /// When false, a released winner's place waits for an admin to promote an entrant.
   autoPromoteWaitlist Boolean      @default(true)
+  allowOutOfOrderPromotion Boolean @default(true)
+  allowExtraAssetPromotion Boolean @default(true)
+  preferenceMode BallotPreferenceMode @default(DISABLED)
+  allowUnlistedFallback Boolean @default(false)
+  allocationStrategy BallotAllocationStrategy @default(PRIORITY_FIRST)
+  winnerResponse BallotWinnerResponse @default(IMMEDIATE)
+  offerWindowHours Int @default(24)
+  waitlistCloseHoursBeforeStart Int @default(0)
+  weightingEnabled Boolean @default(false)
+  weightingSource BallotWeightingSource @default(ORGANISATION)
+  weightIncrement Float @default(0.2)
+  weightCapStreak Int @default(5)
+  weightScope BallotWeightScope @default(PER_BALLOT)
   status          BallotStatus    @default(ACTIVE)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -1102,12 +1130,14 @@ model BallotRun {
   slotEndsAt           DateTime
   status               BallotRunStatus @default(OPEN)
   drawnAt              DateTime?
+  /// Immutable copy of the rules used for this run, made when registration opens.
+  rules                Json?
+  waitlistClosedAt     DateTime?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
   ballot  Ballot        @relation(fields: [ballotId], references: [id], onDelete: Cascade)
   entries BallotEntry[]
-  releases BallotRelease[]
 
   @@index([ballotId])
   @@index([status, registrationClosesAt])
@@ -1129,6 +1159,10 @@ model BallotEntry {
   /// Original weighted draw order, persisted before assignments so retries
   /// after a crash preserve the same priority.
   drawOrder Int?
+  preferredBuildingIds String[] @default([])
+  allowOtherBuildings Boolean @default(true)
+  offerExpiresAt DateTime?
+  releasePending Boolean @default(false)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
 

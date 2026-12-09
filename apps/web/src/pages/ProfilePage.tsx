@@ -142,6 +142,11 @@ const NOTIFICATION_GROUPS: Array<{ label: string; types: Array<{ key: string; la
       { key: 'BALLOT_WON', label: 'You won a ballot' },
       { key: 'BALLOT_LOST', label: 'Ballot results (not selected)' },
       { key: 'BALLOT_PLACE_RELEASED', label: 'A ballot place was released (admin)' },
+      { key: 'BALLOT_OFFERED', label: 'A ballot place needs my response' },
+      { key: 'BALLOT_WAITLIST_CLOSED', label: 'A ballot waitlist closed' },
+      { key: 'BALLOT_RUN_CANCELLED', label: 'A ballot run was cancelled' },
+      { key: 'BALLOT_OFFER_EXPIRED', label: 'A ballot offer expired' },
+      { key: 'BALLOT_WAITLIST_REVOKED', label: 'An admin removed my ballot waitlist entry' },
     ],
   },
   {
