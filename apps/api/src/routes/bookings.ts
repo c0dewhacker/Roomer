@@ -17,6 +17,7 @@ import { sendEmail, renderGuestBookingCancelled } from '../lib/mailer.js'
 import { assertBookable, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
 import { resolveBuildingTimezone, localDateStr, zonedWallClockToUtc } from '../lib/timezone.js'
 import { recordAuditLog } from '../lib/audit.js'
+import { declineBallotEntry } from '../lib/ballot.js'
 import { z } from 'zod'
 
 const reportQuerySchema = z.object({
@@ -717,8 +718,18 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // for the queue the same way cancelling a CONFIRMED booking does, hence
     // no separate branch below: the promote/fan-out logic already applies
     // uniformly regardless of which status was cancelled.
-    if (booking.status !== 'CONFIRMED' && booking.status !== 'PENDING_APPROVAL') {
+    if (booking.status !== 'CONFIRMED' && booking.status !== 'PENDING_APPROVAL' && booking.status !== 'BALLOT_OFFERED') {
       return reply.status(409).send({ error: { message: 'Booking is not active', code: 'BOOKING_NOT_ACTIVE' } })
+    }
+
+    // A ballot winner's booking can also be cancelled from the ordinary
+    // Bookings page. Route it through the ballot handoff so the waitlist gets
+    // the freed place instead of the ordinary asset queue taking it first.
+    const ballotEntry = await prisma.ballotEntry.findUnique({ where: { bookingId: id }, select: { id: true, status: true } })
+    if (ballotEntry?.status === 'WON' || ballotEntry?.status === 'OFFERED') {
+      const outcome = await declineBallotEntry(ballotEntry.id, request.user.id, !isSelf)
+      if (!outcome.ok) return reply.status(outcome.status).send({ error: { message: outcome.message, code: outcome.code } })
+      return reply.status(200).send({ data: { ok: true } })
     }
 
     // Cancel the booking. Claimed atomically (updateMany + status guard),
@@ -736,7 +747,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // the documented contract and is exactly the kind of latent gap that
     // becomes a real bug the next time this code is touched.
     const claimed = await prisma.booking.updateMany({
-      where: { id, userId: booking.userId, status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] } },
+      where: { id, userId: booking.userId, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] } },
       data: { status: 'CANCELLED', guestCheckInToken: null },
     })
     if (claimed.count === 0) {

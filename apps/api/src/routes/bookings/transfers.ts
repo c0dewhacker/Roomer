@@ -34,6 +34,9 @@ export async function bookingTransfersRoutes(fastify: FastifyInstance): Promise<
     if (booking.status !== 'CONFIRMED') {
       return reply.status(409).send({ error: { message: 'Booking is not active', code: 'BOOKING_NOT_ACTIVE' } })
     }
+    if (await prisma.ballotEntry.findFirst({ where: { bookingId: id, status: 'WON' }, select: { id: true } })) {
+      return reply.status(409).send({ error: { message: 'Ballot places cannot be transferred', code: 'BALLOT_BOOKING_LOCKED' } })
+    }
     if (!isNotAlreadyElapsed(booking.endsAt)) {
       return reply.status(400).send({ error: { message: 'This booking has already passed', code: 'ALREADY_ELAPSED' } })
     }
@@ -170,6 +173,9 @@ export async function bookingTransfersRoutes(fastify: FastifyInstance): Promise<
         }
         if (fresh.booking.status !== 'CONFIRMED') {
           throw new BookingConflictError('BOOKING_NOT_ACTIVE', 'This booking is no longer active')
+        }
+        if (await tx.ballotEntry.findFirst({ where: { bookingId: fresh.bookingId, status: 'WON' }, select: { id: true } })) {
+          throw new BookingConflictError('BALLOT_BOOKING_LOCKED', 'Ballot places cannot be transferred')
         }
         if (fresh.booking.userId !== fresh.fromUserId) {
           // Ownership already moved (e.g. a competing swap on the same

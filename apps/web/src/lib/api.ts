@@ -986,8 +986,8 @@ export const managerRequestsApi = {
     api.post<{ data: FloorManagerRequest }>('/manager-requests', { floorId, note }),
   mine: () => api.get<{ data: FloorManagerRequest[] }>('/manager-requests/mine'),
   // Admin dashboard — scoped server-side to what the caller can review (Super Admin: all, Building Admin: their buildings only).
-  list: (status?: ManagerRequestStatus | 'all') =>
-    api.get<{ data: FloorManagerRequest[] }>(`/manager-requests${status ? `?status=${status}` : ''}`),
+  list: (status?: ManagerRequestStatus | 'all', offset = 0, limit = 100) =>
+    api.get<{ data: FloorManagerRequest[] }>(`/manager-requests?status=${status ?? 'all'}&offset=${offset}&limit=${limit}`),
   approve: (id: string) => api.post<{ data: { ok: true } }>(`/manager-requests/${id}/approve`, {}),
   reject: (id: string, reviewNote?: string) =>
     api.post<{ data: { ok: true } }>(`/manager-requests/${id}/reject`, { reviewNote }),
@@ -1012,6 +1012,20 @@ export interface CreateBallotBody {
   slotEndTime: string
   slotLeadDays: number
   slotDurationDays: number
+  autoPromoteWaitlist?: boolean
+  allowOutOfOrderPromotion?: boolean
+  allowExtraAssetPromotion?: boolean
+  preferenceMode?: 'DISABLED' | 'OPTIONAL' | 'REQUIRED'
+  allowUnlistedFallback?: boolean
+  allocationStrategy?: 'PRIORITY_FIRST' | 'MAXIMIZE_PLACEMENTS'
+  winnerResponse?: 'IMMEDIATE' | 'OFFER'
+  offerWindowHours?: number
+  waitlistCloseHoursBeforeStart?: number
+  weightingEnabled?: boolean
+  weightingSource?: 'ORGANISATION' | 'BALLOT'
+  weightIncrement?: number
+  weightCapStreak?: number
+  weightScope?: 'PER_BALLOT' | 'GLOBAL'
 }
 type BallotFrequency = 'ONCE' | 'WEEKLY' | 'MONTHLY'
 
@@ -1027,12 +1041,20 @@ export const ballotsApi = {
   triggerRun: (id: string) => api.post<{ data: { ok: true } }>(`/ballots/${id}/runs/trigger`, {}),
   runDetail: (runId: string) => api.get<{ data: BallotRun }>(`/ballots/runs/${runId}`),
   forceDraw: (runId: string) => api.post<{ data: { ok: true } }>(`/ballots/runs/${runId}/draw`, {}),
+  cancelRun: (runId: string) => api.post<{ data: { ok: true } }>(`/ballots/runs/${runId}/cancel`, {}),
+  preview: (runId: string) => api.get<{ data: { entrants: number; poolSize: number; available: number; byBuilding: Array<{ buildingId: string; buildingName: string; total: number; available: number }> } }>(`/ballots/runs/${runId}/preview`),
   // User-facing
   available: () => api.get<{ data: BallotRun[] }>('/ballots/available'),
-  enter: (runId: string) => api.post<{ data: BallotEntry }>(`/ballots/runs/${runId}/enter`, {}),
+  enter: (runId: string, preferences: { preferredBuildingIds: string[]; allowOtherBuildings: boolean } = { preferredBuildingIds: [], allowOtherBuildings: true }) => api.post<{ data: BallotEntry }>(`/ballots/runs/${runId}/enter`, preferences),
+  updatePreferences: (entryId: string, preferences: { preferredBuildingIds: string[]; allowOtherBuildings: boolean }) => api.put<{ data: { ok: true } }>(`/ballots/entries/${entryId}/preferences`, preferences),
   withdraw: (runId: string) => api.delete<{ data: { ok: true } }>(`/ballots/runs/${runId}/enter`),
   myEntries: () => api.get<{ data: BallotEntry[] }>('/ballots/my-entries'),
   decline: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/decline`, {}),
+  accept: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/accept`, {}),
+  leaveWaitlist: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/leave-waitlist`, {}),
+  revoke: (entryId: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/revoke`, {}),
+  promote: (entryId: string, overrideReason?: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/promote`, { overrideReason }),
+  resolveRelease: (entryId: string, reason: string) => api.post<{ data: { ok: true } }>(`/ballots/entries/${entryId}/resolve-release`, { reason }),
 }
 
 export const auditLogApi = {

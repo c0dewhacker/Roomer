@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { GlobalRole, QrCheckInMode } from '@roomer/shared'
+import { GlobalRole, QrCheckInMode, clockTimeSchema } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { requireGlobalRole } from '../middleware/requireRole.js'
 import { env } from '../env.js'
@@ -117,8 +117,8 @@ const updateOrgSchema = z.object({
   // })` works fine. Without the explicit allowance, saving ANY org setting
   // 400'd the moment the form round-tripped the untouched default back.
   defaultTimezone: z.string().refine((v) => v === 'UTC' || Intl.supportedValuesOf('timeZone').includes(v), 'Not a recognised IANA timezone').optional(),
-  workingHoursStart: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  workingHoursEnd: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  workingHoursStart: clockTimeSchema.optional(),
+  workingHoursEnd: clockTimeSchema.optional(),
   enforceWorkingHours: z.boolean().optional(),
   // Weighted-ballot priority (see #270) — off by default, purely additive to
   // the existing uniform-random draw when disabled.
@@ -303,6 +303,11 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
       const org = await prisma.organisation.findFirst({ select: orgSettingsSelect })
       if (!org) {
         return reply.status(404).send({ error: { message: 'Organisation not found', code: 'NOT_FOUND' } })
+      }
+      const nextStart = result.data.workingHoursStart ?? org.workingHoursStart
+      const nextEnd = result.data.workingHoursEnd ?? org.workingHoursEnd
+      if (nextStart >= nextEnd) {
+        return reply.status(400).send({ error: { message: 'Working hours must end after they start', code: 'VALIDATION_ERROR' } })
       }
       const updated = await prisma.organisation.update({ where: { id: org.id }, data: result.data, select: orgSettingsSelect })
       await recordAuditLog(prisma, {
@@ -1044,6 +1049,7 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
     'BOOKING_CONFIRMED', 'BOOKING_CANCELLED', 'BOOKING_CANCELLED_BY_ADMIN', 'BOOKING_NO_SHOW',
     'QUEUE_JOINED', 'QUEUE_PROMOTED', 'QUEUE_EXPIRED', 'QUEUE_CLAIM_EXPIRING',
     'FLOOR_AVAILABLE', 'WELCOME',
+    'BALLOT_WON', 'BALLOT_LOST', 'BALLOT_PLACE_RELEASED', 'BALLOT_OFFERED', 'BALLOT_WAITLIST_CLOSED', 'BALLOT_RUN_CANCELLED', 'BALLOT_OFFER_EXPIRED', 'BALLOT_WAITLIST_REVOKED',
   ] as const
   type TemplateType = (typeof ALLOWED_TEMPLATE_TYPES)[number]
 
@@ -1071,6 +1077,12 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
       floorUrl: `${env.APP_URL}/floors/example-floor-id?date=${now.toISOString().slice(0, 10)}`,
       slotDate: now.toISOString().slice(0, 10),
       appUrl: env.APP_URL,
+      ballotName: 'Weekly parking',
+      waitlistPosition: '2',
+      result: 'An administrator can now promote an eligible entrant.',
+      ballotsUrl: `${env.APP_URL}/ballots`,
+      adminBallotsUrl: `${env.APP_URL}/admin/ballots`,
+      offerDeadline: formatDate(claimDeadline),
     }
   }
 

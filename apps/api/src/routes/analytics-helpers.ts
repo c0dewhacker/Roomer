@@ -2,8 +2,8 @@ import { prisma } from '../lib/prisma.js'
 import { resolveBuildingTimezone, resolveWorkingHours, zonedWallClockToUtc } from '../lib/timezone.js'
 
 export function effectiveDateRangeStrings(startDateParam: string | undefined, endDateParam: string | undefined, defaultDays: number) {
-  const today = new Date()
-  return { endDateStr: endDateParam ?? today.toISOString().slice(0, 10), startDateStr: startDateParam ?? new Date(today.getTime() - defaultDays * 86400000).toISOString().slice(0, 10) }
+  const end = endDateParam ?? (startDateParam ? new Date(Date.parse(startDateParam) + defaultDays * 86400000).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10))
+  return { endDateStr: end, startDateStr: startDateParam ?? new Date(Date.parse(end) - defaultDays * 86400000).toISOString().slice(0, 10) }
 }
 export function localDayBoundsSql(startDateStr: string, endDateStr: string) { return { startLocal: `${startDateStr} 00:00:00`, endLocal: `${endDateStr} 23:59:59.999` } }
 export function calendarDateObjects(startDateStr: string, endDateStr: string) { return { startDate: new Date(`${startDateStr}T00:00:00.000Z`), endDate: new Date(`${endDateStr}T23:59:59.999Z`) } }

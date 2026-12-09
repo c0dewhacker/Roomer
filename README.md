@@ -257,6 +257,7 @@ helm install roomer ./charts/roomer \
 ```
 
 `postgresql.enabled=false` is needed: while the bundled database is on, the chart ignores `secrets.databaseUrl`.
+The chart pins API and web images to `Chart.appVersion` by default. Its public URLs and secure-cookie setting follow `ingress.host` and `ingress.tls.enabled` unless overridden. Enable TLS (with cert-manager or an existing certificate Secret) for an internet-facing install.
 
 **TLS with cert-manager (Let's Encrypt):**
 

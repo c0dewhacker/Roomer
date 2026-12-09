@@ -196,6 +196,7 @@ export async function groupRoutes(fastify: FastifyInstance): Promise<void> {
       if ((err as { code?: string }).code === 'P2002') {
         return reply.status(409).send({ error: { message: 'A group with this name already exists', code: 'ALREADY_EXISTS' } })
       }
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Group not found', code: 'NOT_FOUND' } })
     }
   })
@@ -214,7 +215,8 @@ export async function groupRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
       return reply.status(200).send({ data: { ok: true } })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Group not found', code: 'NOT_FOUND' } })
     }
   })
@@ -274,7 +276,8 @@ export async function groupRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
       return reply.status(200).send({ data: { ok: true } })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Member not found', code: 'NOT_FOUND' } })
     }
   })
@@ -334,7 +337,8 @@ export async function groupRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
       return reply.status(200).send({ data: { ok: true } })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Access rule not found', code: 'NOT_FOUND' } })
     }
   })
@@ -394,7 +398,8 @@ export async function groupRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
       return reply.status(200).send({ data: { ok: true } })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2025') throw err
       return reply.status(404).send({ error: { message: 'Access rule not found', code: 'NOT_FOUND' } })
     }
   })

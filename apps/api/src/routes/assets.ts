@@ -370,7 +370,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: category })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Category not found', code: 'NOT_FOUND' } })
       }
     },
@@ -770,7 +771,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
             // Widened window (see widenedDayStart/widenedDayEnd above) — the
             // precise per-asset overlap check happens below, once this
             // asset's own building timezone is known.
-            where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { lt: widenedDayEnd }, endsAt: { gt: widenedDayStart } },
+            where: { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { lt: widenedDayEnd }, endsAt: { gt: widenedDayStart } },
             select: { id: true, startsAt: true, endsAt: true },
           },
         },
@@ -778,6 +779,13 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       prisma.organisation.findFirst({ select: { defaultTimezone: true } }),
     ])
     const candidatesById = new Map(candidates.map((a) => [a.id, a]))
+    const heldPlaces = await prisma.ballotEntry.findMany({
+      where: {
+        assetId: { in: rankedIds }, releasePending: true,
+        booking: { startsAt: { lt: widenedDayEnd }, endsAt: { gt: widenedDayStart } },
+      },
+      select: { assetId: true, booking: { select: { startsAt: true, endsAt: true } } },
+    })
 
     const SUGGESTION_LIMIT = 3
     const suggestions: Array<Omit<(typeof candidates)[number], 'bookings'>> = []
@@ -791,7 +799,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       const assetDayStart = zonedWallClockToUtc(year, month, day, 0, 0, tz)
       const assetDayEnd = new Date(assetDayStart.getTime() + 24 * 60 * 60 * 1000 - 1)
       const hasRealOverlap = asset.bookings.some((b) => b.startsAt < assetDayEnd && b.endsAt > assetDayStart)
-      if (hasRealOverlap) continue
+      const heldForBallot = heldPlaces.some((place) => place.assetId === assetId && place.booking && place.booking.startsAt < assetDayEnd && place.booking.endsAt > assetDayStart)
+      if (hasRealOverlap || heldForBallot) continue
       const gate = await assertBookable(prisma, request.user, assetId, assetDayStart, assetDayEnd)
       if (!gate.ok) continue
       const { bookings: _bookings, ...rest } = asset
@@ -1045,6 +1054,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           // need this lock too — same rule every other booking-creating path
           // (POST /bookings, reschedule, recurring, queue claim) enforces.
           await lockUserForBookingQuota(tx, first.userId)
+          const currentQuota = await assertUnderBookingQuota(tx, first.userId, first.user.globalRole === GlobalRole.SUPER_ADMIN)
+          if (!currentQuota.ok) throw new ZoneGroupConflictError(currentQuota.code, currentQuota.message)
           if (await checkZoneGroupOverlap(tx, first.userId, id, first.wantedStartsAt, first.wantedEndsAt)) {
             throw new ZoneGroupConflictError('ZONE_GROUP_CONFLICT', 'This user already has a booking in the same zone group for this time')
           }
@@ -1679,7 +1690,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       const before = await prisma.asset.findUnique({ where: { id }, select: { name: true, categoryId: true, floorId: true, primaryZoneId: true } })
       try {
         await prisma.asset.delete({ where: { id } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Asset not found', code: 'NOT_FOUND' } })
       }
       await recordAuditLog(prisma, {
@@ -1835,7 +1847,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           }
         }
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Assignment not found', code: 'NOT_FOUND' } })
       }
     },
@@ -1959,7 +1972,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         }, request.log)
         return reply.status(200).send({ data: { ok: true } })
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({
           error: { message: 'Allow list entry not found', code: 'NOT_FOUND' },
         })
@@ -2104,7 +2118,8 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           before: { assetId: id, zoneId },
           ipAddress: request.ip,
         }, request.log)
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Zone membership not found', code: 'NOT_FOUND' } })
       }
 
@@ -2193,7 +2208,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
     // blocked a moment later by the gate — a misleading, if not exploitable,
     // inconsistency between what this screen shows and what it then does.
     const active = await prisma.booking.findFirst({
-      where: { assetId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL'] }, startsAt: { lte: now }, endsAt: { gt: now } },
+      where: { assetId: id, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, startsAt: { lte: now }, endsAt: { gt: now } },
       select: { id: true, userId: true, startsAt: true, endsAt: true, checkedInAt: true },
     })
 

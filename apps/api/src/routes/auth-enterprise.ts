@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { env } from '../env.js'
 import { getOidcClientConfig, getOidcConfig, generateState, generateNonce } from '../lib/oidc.js'
-import { buildAuthorizationUrl, authorizationCodeGrant, fetchUserInfo, skipSubjectCheck } from 'openid-client'
+import { buildAuthorizationUrl, authorizationCodeGrant, fetchUserInfo } from 'openid-client'
 import { getSamlConfig, buildSaml, extractEmailFromProfile, extractDisplayNameFromProfile, extractGroupsFromProfile, extractDepartmentFromProfile, extractManagerFromProfile, type SamlProfile } from '../lib/saml.js'
 import { applyGroupMappings, recordLastIdpGroups } from '../lib/group-mapping.js'
 import { recordManagerRef, resolveManagerForUser } from '../lib/manager.js'
@@ -197,7 +197,9 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
         expectedNonce: storedNonce,
       })
 
-      const userinfo = await fetchUserInfo(config, tokenSet.access_token!, skipSubjectCheck)
+      const subject = tokenSet.claims()?.sub
+      if (!subject || !tokenSet.access_token) throw new Error('OIDC response is missing subject or access token')
+      const userinfo = await fetchUserInfo(config, tokenSet.access_token, subject)
       const email = userinfo.email
       const fullName = ((userinfo.given_name ?? '') + ' ' + (userinfo.family_name ?? '')).trim()
       const displayName = userinfo.name ?? (fullName || userinfo.preferred_username) ?? email

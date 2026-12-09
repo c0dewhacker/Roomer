@@ -6,13 +6,15 @@ metadata:
   labels:
     {{- include "roomer.labels" . | nindent 4 }}
 data:
+  {{- $scheme := ternary "https" "http" .Values.ingress.tls.enabled }}
+  {{- $origin := printf "%s://%s" $scheme .Values.ingress.host }}
   ROOMER_NODE_ENV: {{ .Values.config.nodeEnv | quote }}
   ROOMER_PORT: "3001"
   ROOMER_HOST: "0.0.0.0"
-  ROOMER_CORS_ORIGIN: {{ .Values.config.corsOrigin | quote }}
-  ROOMER_APP_URL: {{ .Values.config.appUrl | quote }}
-  ROOMER_API_PUBLIC_URL: {{ .Values.config.apiPublicUrl | quote }}
-  ROOMER_COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
+  ROOMER_CORS_ORIGIN: {{ (.Values.config.corsOrigin | default $origin) | quote }}
+  ROOMER_APP_URL: {{ (.Values.config.appUrl | default $origin) | quote }}
+  ROOMER_API_PUBLIC_URL: {{ (.Values.config.apiPublicUrl | default (printf "%s/api" $origin)) | quote }}
+  ROOMER_COOKIE_SECURE: {{ (.Values.config.cookieSecure | default (ternary "true" "false" .Values.ingress.tls.enabled)) | quote }}
   ROOMER_TRUST_PROXY: {{ .Values.config.trustProxy | quote }}
   ROOMER_ALLOW_BEARER_AUTH: {{ .Values.config.allowBearerAuth | quote }}
   ROOMER_SWAGGER_ENABLED: {{ .Values.config.swaggerEnabled | quote }}

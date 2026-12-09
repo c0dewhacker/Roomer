@@ -193,6 +193,38 @@ export const DEFAULT_TEMPLATE_STRINGS: Record<string, { subject: string; html: s
      <p>Roomer lets you book hot-desks, manage your workspace and keep track of assets — all in one place.</p>
      <a href="{{appUrl}}" class="btn">Get Started</a>`),
   },
+  BALLOT_WON: {
+    subject: 'Ballot place confirmed — {{assetName}}',
+    html: baseHtml('Ballot place confirmed', `<h1>Your ballot place is confirmed</h1><p>Hi {{userName}}, you have {{assetName}} in {{ballotName}} from {{startsAt}} to {{endsAt}}.</p><a href="{{bookingsUrl}}" class="btn">View booking</a>`),
+  },
+  BALLOT_LOST: {
+    subject: 'Ballot waitlist — {{ballotName}}',
+    html: baseHtml('Ballot waitlist', `<h1>You are on the waitlist</h1><p>Hi {{userName}}, your draw priority is #{{waitlistPosition}} for {{ballotName}}.</p><a href="{{ballotsUrl}}" class="btn">View ballot</a>`),
+  },
+  BALLOT_PLACE_RELEASED: {
+    subject: 'Ballot place released — {{ballotName}}',
+    html: baseHtml('Ballot place released', `<h1>A ballot place was released</h1><p>Hi {{userName}}, {{assetName}} was released in {{ballotName}}. {{result}}</p><a href="{{adminBallotsUrl}}" class="btn">Review ballot</a>`),
+  },
+  BALLOT_OFFERED: {
+    subject: 'Ballot offer — respond by {{offerDeadline}}',
+    html: baseHtml('Ballot offer', `<h1>A ballot place is reserved for you</h1><p>Hi {{userName}}, {{assetName}} is offered to you in {{ballotName}}. Accept or decline by {{offerDeadline}}.</p><a href="{{ballotsUrl}}" class="btn">Respond to offer</a>`),
+  },
+  BALLOT_WAITLIST_CLOSED: {
+    subject: 'Ballot waitlist closed — {{ballotName}}',
+    html: baseHtml('Ballot waitlist closed', `<h1>The waitlist has closed</h1><p>Hi {{userName}}, the waitlist for {{ballotName}} has closed without a place becoming available.</p><a href="{{ballotsUrl}}" class="btn">View ballots</a>`),
+  },
+  BALLOT_RUN_CANCELLED: {
+    subject: 'Ballot run cancelled — {{ballotName}}',
+    html: baseHtml('Ballot cancelled', `<h1>This ballot run was cancelled</h1><p>Hi {{userName}}, the current run of {{ballotName}} was cancelled before the draw.</p><a href="{{ballotsUrl}}" class="btn">View ballots</a>`),
+  },
+  BALLOT_OFFER_EXPIRED: {
+    subject: 'Ballot offer expired — {{ballotName}}',
+    html: baseHtml('Ballot offer expired', `<h1>Your ballot offer expired</h1><p>Hi {{userName}}, the response window for {{assetName}} in {{ballotName}} has passed.</p><a href="{{ballotsUrl}}" class="btn">View ballots</a>`),
+  },
+  BALLOT_WAITLIST_REVOKED: {
+    subject: 'Ballot waitlist entry removed — {{ballotName}}',
+    html: baseHtml('Ballot waitlist entry removed', `<h1>Your waitlist entry was removed</h1><p>Hi {{userName}}, an administrator removed your entry from the {{ballotName}} waitlist.</p><a href="{{ballotsUrl}}" class="btn">View ballots</a>`),
+  },
 }
 
 // ─── BOOKING_CONFIRMED ────────────────────────────────────────────────────────
@@ -1016,11 +1048,11 @@ export function renderBallotWon(
   slot: Pick<Booking, 'startsAt' | 'endsAt'>,
   timeZone = 'UTC',
 ): { subject: string; html: string; text: string } {
-  const subject = `You won the ${ballotName} ballot — ${asset.name}`
+  const subject = `You have a place in the ${ballotName} ballot — ${asset.name}`
   const html = baseHtml(
     subject,
-    `<h1>You won!</h1>
-     <p>Hi ${escapeHtml(user.displayName)}, you've been randomly assigned <strong>${escapeHtml(asset.name)}</strong> from the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
+    `<h1>You have a place!</h1>
+     <p>Hi ${escapeHtml(user.displayName)}, you've been assigned <strong>${escapeHtml(asset.name)}</strong> from the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
      <div class="detail">
        <dl>
          <dt>Asset</dt><dd>${escapeHtml(asset.name)}</dd>
@@ -1028,24 +1060,77 @@ export function renderBallotWon(
          <dt>To</dt><dd>${formatDate(slot.endsAt, timeZone)}</dd>
        </dl>
      </div>
-     <p>This is now a confirmed booking on your account — if you don't want it, you can decline it from the Ballots page, which gives it to someone else who entered.</p>
+     <p>This is now a confirmed booking on your account — if you don't want it, you can give up your place from the Ballots page.</p>
      <a href="${env.APP_URL}/bookings" class="btn">View My Bookings</a>`,
   )
-  const text = `Hi ${user.displayName},\n\nYou've been randomly assigned ${asset.name} from the ${ballotName} ballot.\nFrom: ${formatDate(slot.startsAt, timeZone)}\nTo: ${formatDate(slot.endsAt, timeZone)}\n\nThis is now a confirmed booking — if you don't want it, decline it from the Ballots page.\n\nView: ${env.APP_URL}/bookings`
+  const text = `Hi ${user.displayName},\n\nYou've been assigned ${asset.name} from the ${ballotName} ballot.\nFrom: ${formatDate(slot.startsAt, timeZone)}\nTo: ${formatDate(slot.endsAt, timeZone)}\n\nThis is now a confirmed booking — if you don't want it, give up your place from the Ballots page.\n\nView: ${env.APP_URL}/bookings`
   return { subject, html, text }
 }
 
 export function renderBallotLost(
   user: Pick<User, 'displayName'>,
   ballotName: string,
+  waitlistPosition: number | null = null,
 ): { subject: string; html: string; text: string } {
-  const subject = `${ballotName} ballot results`
+  const subject = `You're on the ${ballotName} ballot waitlist`
+  const position = waitlistPosition === null ? '' : ` at draw priority #${waitlistPosition}`
   const html = baseHtml(
     subject,
-    `<h1>Ballot results</h1>
-     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot — there were more entrants than available spots.</p>
+    `<h1>You're on the waitlist</h1>
+     <p>Hi ${escapeHtml(user.displayName)}, you weren't assigned an asset in this round of the <strong>${escapeHtml(ballotName)}</strong> ballot. You are on the waitlist${position}. If a place opens, it may be assigned automatically or after admin review.</p>
      <a href="${env.APP_URL}/ballots" class="btn">View Ballots</a>`,
   )
-  const text = `Hi ${user.displayName},\n\nYou weren't assigned an asset in this round of the ${ballotName} ballot — there were more entrants than available spots.\n\nView: ${env.APP_URL}/ballots`
+  const text = `Hi ${user.displayName},\n\nYou are on the ${ballotName} ballot waitlist${position}. If a place opens, it may be assigned automatically or after admin review.\n\nView: ${env.APP_URL}/ballots`
   return { subject, html, text }
+}
+
+export function renderBallotPlaceReleased(
+  admin: Pick<User, 'displayName'>,
+  ballotName: string,
+  assetName: string,
+  result: string,
+): { subject: string; html: string; text: string } {
+  const subject = `Ballot place released — ${ballotName}`
+  const html = baseHtml(subject,
+    `<h1>Ballot place released</h1>
+     <p>Hi ${escapeHtml(admin.displayName)}, a place for ${escapeHtml(assetName)} was released in the <strong>${escapeHtml(ballotName)}</strong> ballot.</p>
+     <p>${escapeHtml(result)}</p>
+     <a href="${env.APP_URL}/admin/ballots" class="btn">Review ballot</a>`)
+  const text = `Hi ${admin.displayName},\n\nA place for ${assetName} was released in the ${ballotName} ballot. ${result}\n\nReview: ${env.APP_URL}/admin/ballots`
+  return { subject, html, text }
+}
+
+export function renderBallotOffered(
+  user: Pick<User, 'displayName'>, ballotName: string, assetName: string, deadline: Date, timeZone = 'UTC',
+): { subject: string; html: string; text: string } {
+  const when = formatDate(deadline, timeZone)
+  const subject = `Ballot offer — respond by ${when}`
+  const html = baseHtml(subject, `<h1>A ballot place is reserved for you</h1><p>Hi ${escapeHtml(user.displayName)}, ${escapeHtml(assetName)} is offered to you in ${escapeHtml(ballotName)}. Accept or decline by <strong>${escapeHtml(when)}</strong>.</p><a href="${env.APP_URL}/ballots" class="btn">Respond to offer</a>`)
+  return { subject, html, text: `Hi ${user.displayName},\n\n${assetName} is offered to you in ${ballotName}. Accept or decline by ${when}.\n\n${env.APP_URL}/ballots` }
+}
+
+export function renderBallotWaitlistClosed(
+  user: Pick<User, 'displayName'>, ballotName: string,
+): { subject: string; html: string; text: string } {
+  const subject = `Ballot waitlist closed — ${ballotName}`
+  const html = baseHtml(subject, `<h1>The waitlist has closed</h1><p>Hi ${escapeHtml(user.displayName)}, the waitlist for ${escapeHtml(ballotName)} has closed without a place becoming available.</p><a href="${env.APP_URL}/ballots" class="btn">View ballots</a>`)
+  return { subject, html, text: `Hi ${user.displayName},\n\nThe waitlist for ${ballotName} has closed without a place becoming available.\n\n${env.APP_URL}/ballots` }
+}
+
+export function renderBallotRunCancelled(user: Pick<User, 'displayName'>, ballotName: string): { subject: string; html: string; text: string } {
+  const subject = `Ballot run cancelled — ${ballotName}`
+  const html = baseHtml(subject, `<h1>This ballot run was cancelled</h1><p>Hi ${escapeHtml(user.displayName)}, the current run of ${escapeHtml(ballotName)} was cancelled before the draw.</p><a href="${env.APP_URL}/ballots" class="btn">View ballots</a>`)
+  return { subject, html, text: `Hi ${user.displayName},\n\nThe current run of ${ballotName} was cancelled before the draw.\n\n${env.APP_URL}/ballots` }
+}
+
+export function renderBallotOfferExpired(user: Pick<User, 'displayName'>, ballotName: string, assetName: string): { subject: string; html: string; text: string } {
+  const subject = `Ballot offer expired — ${ballotName}`
+  const html = baseHtml(subject, `<h1>Your ballot offer expired</h1><p>Hi ${escapeHtml(user.displayName)}, the response window for ${escapeHtml(assetName)} in ${escapeHtml(ballotName)} has passed.</p><a href="${env.APP_URL}/ballots" class="btn">View ballots</a>`)
+  return { subject, html, text: `Hi ${user.displayName},\n\nThe response window for ${assetName} in ${ballotName} has passed.\n\n${env.APP_URL}/ballots` }
+}
+
+export function renderBallotWaitlistRevoked(user: Pick<User, 'displayName'>, ballotName: string): { subject: string; html: string; text: string } {
+  const subject = `Ballot waitlist entry removed — ${ballotName}`
+  const html = baseHtml(subject, `<h1>Your waitlist entry was removed</h1><p>Hi ${escapeHtml(user.displayName)}, an administrator removed your entry from the ${escapeHtml(ballotName)} waitlist.</p><a href="${env.APP_URL}/ballots" class="btn">View ballots</a>`)
+  return { subject, html, text: `Hi ${user.displayName},\n\nAn administrator removed your entry from the ${ballotName} waitlist.\n\n${env.APP_URL}/ballots` }
 }

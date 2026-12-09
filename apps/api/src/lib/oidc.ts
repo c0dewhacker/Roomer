@@ -22,7 +22,7 @@ export interface OidcConfig {
 const CACHE_TTL_MS = 60 * 60 * 1000 // 1 hour — forces re-discovery if IdP rotates keys
 
 let cachedConfig: Configuration | null = null
-let cachedIssuerUrl: string | null = null
+let cachedKey: string | null = null
 let cachedAt: number = 0
 
 export async function getOidcClientConfig(): Promise<Configuration | null> {
@@ -36,15 +36,16 @@ export async function getOidcClientConfig(): Promise<Configuration | null> {
   cfg.clientSecret = decryptStringMaybe(cfg.clientSecret)
 
   const cacheExpired = Date.now() - cachedAt > CACHE_TTL_MS
+  const cacheKey = JSON.stringify([cfg.issuerUrl, cfg.clientId, cfg.clientSecret])
 
-  if (!cachedConfig || cachedIssuerUrl !== cfg.issuerUrl || cacheExpired) {
+  if (!cachedConfig || cachedKey !== cacheKey || cacheExpired) {
     cachedConfig = await discovery(
       new URL(cfg.issuerUrl),
       cfg.clientId,
       { client_secret: cfg.clientSecret },
       ClientSecretPost(cfg.clientSecret),
     )
-    cachedIssuerUrl = cfg.issuerUrl
+    cachedKey = cacheKey
     cachedAt = Date.now()
   }
 
@@ -53,7 +54,7 @@ export async function getOidcClientConfig(): Promise<Configuration | null> {
 
 export function invalidateOidcCache(): void {
   cachedConfig = null
-  cachedIssuerUrl = null
+  cachedKey = null
   cachedAt = 0
 }
 

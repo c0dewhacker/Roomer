@@ -106,6 +106,9 @@ export async function bookingSwapsRoutes(fastify: FastifyInstance): Promise<void
     if (bookingA.status !== 'CONFIRMED' || bookingB.status !== 'CONFIRMED') {
       return reply.status(409).send({ error: { message: 'Both bookings must be active', code: 'BOOKING_NOT_ACTIVE' } })
     }
+    if (await prisma.ballotEntry.findFirst({ where: { bookingId: { in: [id, withBookingId] }, status: 'WON' }, select: { id: true } })) {
+      return reply.status(409).send({ error: { message: 'Ballot places cannot be swapped', code: 'BALLOT_BOOKING_LOCKED' } })
+    }
     if (!isNotAlreadyElapsed(bookingA.endsAt) || !isNotAlreadyElapsed(bookingB.endsAt)) {
       return reply.status(400).send({ error: { message: 'Both bookings must be in the future', code: 'ALREADY_ELAPSED' } })
     }
@@ -255,6 +258,9 @@ export async function bookingSwapsRoutes(fastify: FastifyInstance): Promise<void
         }
         if (fresh.bookingA.status !== 'CONFIRMED' || fresh.bookingB.status !== 'CONFIRMED') {
           throw new BookingConflictError('BOOKING_NOT_ACTIVE', 'Both bookings must still be active')
+        }
+        if (await tx.ballotEntry.findFirst({ where: { bookingId: { in: [fresh.bookingAId, fresh.bookingBId] }, status: 'WON' }, select: { id: true } })) {
+          throw new BookingConflictError('BALLOT_BOOKING_LOCKED', 'Ballot places cannot be swapped')
         }
         if (fresh.bookingA.userId !== fresh.initiatorUserId || fresh.bookingB.userId !== fresh.recipientUserId) {
           // Ownership of one side already moved (e.g. a competing transfer

@@ -7,13 +7,18 @@ import { getManagedBuildingIds } from '../middleware/requireRole.js'
 import { wantsCsv, sendCsv } from '../lib/csv.js'
 import { resolveBuildingTimezone, calendarDaysUntil } from '../lib/timezone.js'
 import { z } from 'zod'
+import { calendarDateSchema } from '@roomer/shared'
 import { effectiveDateRangeStrings, localDayBoundsSql, calendarDateObjects, localDayBoundsForBuilding, workingHoursSpanForBuilding, overlapHours, countWorkingDays } from './analytics-helpers.js'
 
 const analyticsQuerySchema = z.object({
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'startDate must be YYYY-MM-DD').optional(),
-  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'endDate must be YYYY-MM-DD').optional(),
+  startDate: calendarDateSchema.optional(),
+  endDate: calendarDateSchema.optional(),
   buildingId: z.string().optional(),
   floorId: z.string().optional(),
+}).superRefine((value, ctx) => {
+  if (!value.startDate || !value.endDate) return
+  const days = (Date.parse(value.endDate) - Date.parse(value.startDate)) / 86_400_000
+  if (days < 0 || days > 366) ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'Date range must be ordered and no longer than 366 days' })
 })
 
 /**
