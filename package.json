@@ -42,7 +42,8 @@
       "nanoid": "^3.3.18",
       "deepmerge-ts": "^8.0.0",
       "browserslist": "^4.28.7",
-      "mysql2": "^3.23.1"
+      "mysql2": "^3.23.1",
+      "workbox-build>glob": "^14.0.7"
     }
   }
 }
