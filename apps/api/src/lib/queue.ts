@@ -2093,6 +2093,7 @@ export async function startQueue(): Promise<void> {
 
   // In pg-boss v10, queues must be created before they can be scheduled or worked
   await b.createQueue('send-notification')
+  await b.createQueue('drain-notification-outbox')
   await b.createQueue('expire-queue-entries')
   await b.createQueue('expire-claim-deadlines')
   await b.createQueue('prune-revoked-tokens')
