@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.1](https://github.com/c0dewhacker/Roomer/compare/v1.5.0...v1.5.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* create notification outbox queue before scheduling ([781af21](https://github.com/c0dewhacker/Roomer/commit/781af210bf5a1547ecb6d240f55cc2ef14f90b44))
+* **deps:** replace vulnerable workbox glob dependency ([54d9afe](https://github.com/c0dewhacker/Roomer/commit/54d9afe6dfb121a047bcc9a0aef4506c851557da))
+* **deps:** replace vulnerable Workbox glob dependency ([6cd8368](https://github.com/c0dewhacker/Roomer/commit/6cd8368ac84b21f0ebe49e82fc0e20c527ef377b))
+* **deps:** replace vulnerable Workbox glob dependency ([93e1e2b](https://github.com/c0dewhacker/Roomer/commit/93e1e2b1a0998770f8330888c53606642d041448))
+* **queue:** create notification outbox queue before scheduling ([4597e89](https://github.com/c0dewhacker/Roomer/commit/4597e89ac4708ca6e3ebd3c3dc73b1d1c8f59a3f))
+* **queue:** create notification outbox queue on startup ([ff21b51](https://github.com/c0dewhacker/Roomer/commit/ff21b51e26a3957facbb3452ed713250d3019427))
+
 ## [1.5.0](https://github.com/c0dewhacker/Roomer/compare/v1.4.1...v1.5.0) (2026-12-09)
 
 
