@@ -17,7 +17,7 @@ import { useAuthStore } from '../stores/auth'
 // current token is still valid. So this has to run proactively, well inside
 // the 8h window, not in response to a failure. 30 minutes keeps the token
 // continuously fresh for an active session while staying far under the
-// refresh endpoint's own 10-per-15-min rate limit; the backend's separate
+// refresh endpoint's own rate limit; the backend's separate
 // MAX_SESSION_SECONDS (24h) ceiling still applies end-to-end regardless of
 // how often this fires, so this can't turn into an indefinite session.
 const REFRESH_INTERVAL_MS = 30 * 60 * 1000
