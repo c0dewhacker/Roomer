@@ -147,11 +147,11 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   // parameters needed to validate the callback. It is NOT used for user auth.
   fastify.get('/oidc/authorize', { config: { rateLimit: { max: 20, timeWindow: '15 minutes' } } }, async (request, reply) => {
     const config = await getOidcClientConfig()
-    if (!config) {
+    const cfg = await getOidcConfig()
+    if (!config || !cfg) {
       return reply.redirect(`${env.APP_URL}/login?error=oidc_not_configured`)
     }
 
-    const cfg = await getOidcConfig()
     const state = generateState()
     const nonce = generateNonce()
 
@@ -165,7 +165,8 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
     await request.session.save()
 
     const authUrl = buildAuthorizationUrl(config, {
-      scope: cfg?.scope ?? 'openid profile email',
+      redirect_uri: cfg.redirectUri,
+      scope: cfg.scope ?? 'openid profile email',
       state,
       nonce,
     })
@@ -191,7 +192,12 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
       request.session.oidcNonce = undefined
       await request.session.save()
 
-      const callbackUrl = new URL(request.raw.url!, `${request.protocol}://${request.hostname}`)
+      // The token request repeats the redirect URI and it must match the one
+      // sent by /authorize exactly. Use the saved setting, not this request's
+      // own address: behind a TLS-terminating proxy that is plain http, and
+      // request.hostname has no port.
+      const callbackUrl = new URL(cfg.redirectUri)
+      callbackUrl.search = new URL(request.raw.url!, cfg.redirectUri).search
       const tokenSet = await authorizationCodeGrant(config, callbackUrl, {
         expectedState: storedState,
         expectedNonce: storedNonce,

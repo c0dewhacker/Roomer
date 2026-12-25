@@ -2,8 +2,9 @@ import fp from 'fastify-plugin'
 import type { FastifyInstance } from 'fastify'
 import fastifyCookie from '@fastify/cookie'
 import fastifySession from '@fastify/session'
-import ConnectPgSimple from 'connect-pg-simple'
+import { Pool } from 'pg'
 import { env } from '../env.js'
+import { PgSessionStore } from '../lib/session-store.js'
 
 // Session is kept exclusively for OIDC redirect-flow state storage
 // (nonce + state parameters that must survive the browser round-trip).
@@ -20,13 +21,13 @@ async function authPlugin(fastify: FastifyInstance): Promise<void> {
   // to read the access_token JWT cookie.
   await fastify.register(fastifyCookie)
 
-  const PgSession = ConnectPgSimple(fastifySession as unknown as Parameters<typeof ConnectPgSimple>[0])
-
-  const store = new PgSession({
-    conString: env.DATABASE_URL,
-    tableName: 'sessions',
-    createTableIfMissing: true,
-    pruneSessionInterval: 15 * 60,
+  const pool = new Pool({ connectionString: env.DATABASE_URL })
+  // An idle connection dropping (e.g. a database restart) must not crash the API.
+  pool.on('error', (err) => fastify.log.error({ err }, 'Session store connection error'))
+  const store = new PgSessionStore(pool)
+  fastify.addHook('onClose', async () => {
+    await store.close()
+    await pool.end()
   })
 
   await fastify.register(fastifySession, {

@@ -6,9 +6,18 @@ import { randomBytes } from 'crypto'
 
 const r = (name: string): string | undefined => process.env[`ROOMER_${name}`] ?? process.env[name]
 
+// Docker Compose passes unset optional variables through as "", which must
+// count as unset or the account gets a blank password nobody can sign in with.
+const seedPassword = (name: string): string | undefined => r(name)?.trim() ? r(name) : undefined
+
 const pool = new Pool({ connectionString: r('DATABASE_URL') })
 const adapter = new PrismaPg(pool)
 const prisma = new PrismaClient({ adapter })
+
+// Earlier versions stored a blank password when the variable was empty. The
+// login form rejects blank passwords, so such an account is locked out.
+const hasBlankPassword = (user: { passwordHash: string | null } | null): boolean =>
+  !!user?.passwordHash && bcryptjs.compareSync('', user.passwordHash)
 
 // ─── Core seed (always runs) ──────────────────────────────────────────────────
 // Creates the organisation and super-admin account. Both are idempotent, so
@@ -33,9 +42,10 @@ async function seedCore() {
   // Super-admin — created once only. Password is never overwritten on re-runs
   // so the log line only ever appears on first startup, not on every restart.
   const adminEmail = r('SEED_ADMIN_EMAIL') ?? 'admin@roomer.local'
-  const existingAdmin = await prisma.user.findUnique({ where: { email: adminEmail }, select: { id: true } })
-  if (!existingAdmin) {
-    const rawAdminPassword = r('SEED_ADMIN_PASSWORD') ?? (() => {
+  const existingAdmin = await prisma.user.findUnique({ where: { email: adminEmail }, select: { id: true, passwordHash: true } })
+  const repairAdmin = hasBlankPassword(existingAdmin)
+  if (!existingAdmin || repairAdmin) {
+    const rawAdminPassword = seedPassword('SEED_ADMIN_PASSWORD') ?? (() => {
       const generated = randomBytes(16).toString('hex')
       console.log('[seed] ══════════════════════════════════════════════════')
       console.log(`[seed] Admin password (shown once): ${generated}`)
@@ -43,16 +53,21 @@ async function seedCore() {
       return generated
     })()
     const adminHash = bcryptjs.hashSync(rawAdminPassword, 12)
-    await prisma.user.create({
-      data: {
-        email: adminEmail,
-        displayName: 'Admin',
-        passwordHash: adminHash,
-        globalRole: 'SUPER_ADMIN',
-        accountStatus: 'ACTIVE',
-      },
-    })
-    console.log(`[seed] Admin created: ${adminEmail}`)
+    if (existingAdmin) {
+      await prisma.user.update({ where: { id: existingAdmin.id }, data: { passwordHash: adminHash } })
+      console.log(`[seed] Admin had a blank password, new one set: ${adminEmail}`)
+    } else {
+      await prisma.user.create({
+        data: {
+          email: adminEmail,
+          displayName: 'Admin',
+          passwordHash: adminHash,
+          globalRole: 'SUPER_ADMIN',
+          accountStatus: 'ACTIVE',
+        },
+      })
+      console.log(`[seed] Admin created: ${adminEmail}`)
+    }
   } else {
     console.log(`[seed] Admin already exists: ${adminEmail}`)
   }
@@ -95,24 +110,29 @@ async function seedDemoData(orgId: string) {
   }
 
   // Regular test user — created once only, same pattern as admin.
-  const existingUser = await prisma.user.findUnique({ where: { email: 'user@roomer.local' }, select: { id: true } })
-  if (!existingUser) {
-    const rawUserPassword = r('SEED_USER_PASSWORD') ?? (() => {
+  const existingUser = await prisma.user.findUnique({ where: { email: 'user@roomer.local' }, select: { id: true, passwordHash: true } })
+  if (!existingUser || hasBlankPassword(existingUser)) {
+    const rawUserPassword = seedPassword('SEED_USER_PASSWORD') ?? (() => {
       const generated = randomBytes(16).toString('hex')
       console.log(`[seed] Test user password (shown once): ${generated}`)
       return generated
     })()
     const userHash = bcryptjs.hashSync(rawUserPassword, 12)
-    await prisma.user.create({
-      data: {
-        email: 'user@roomer.local',
-        displayName: 'Test User',
-        passwordHash: userHash,
-        globalRole: 'USER',
-        accountStatus: 'ACTIVE',
-      },
-    })
-    console.log('[seed] Test user created: user@roomer.local')
+    if (existingUser) {
+      await prisma.user.update({ where: { id: existingUser.id }, data: { passwordHash: userHash } })
+      console.log('[seed] Test user had a blank password, new one set: user@roomer.local')
+    } else {
+      await prisma.user.create({
+        data: {
+          email: 'user@roomer.local',
+          displayName: 'Test User',
+          passwordHash: userHash,
+          globalRole: 'USER',
+          accountStatus: 'ACTIVE',
+        },
+      })
+      console.log('[seed] Test user created: user@roomer.local')
+    }
   } else {
     console.log('[seed] Test user already exists: user@roomer.local')
   }

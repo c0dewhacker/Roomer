@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import ldap from 'ldapjs'
 import { prisma, findAuthConfig } from './prisma.js'
 import type { GroupMapping } from './group-mapping.js'
@@ -54,15 +55,48 @@ export async function getLdapConfig(): Promise<LdapConfig | null> {
   return cfg
 }
 
+const LDAP_TIMEOUT_MS = 5000
+
+/**
+ * Encrypt a plain ldap:// connection with STARTTLS before anything else is
+ * sent. ldapjs runs 'setup' listeners on every new connection and holds back
+ * queued requests until they succeed, so if the server refuses STARTTLS or its
+ * certificate fails verification, the bind fails and no password is sent.
+ */
+function requireStartTls(client: ldap.Client, cfg: LdapConfig): void {
+  const host = new URL(cfg.url).hostname.replace(/^\[|\]$/g, '') || 'localhost'
+  const tlsOptions = {
+    // STARTTLS reuses an open socket, so Node needs the name to check the
+    // certificate against. Server names (SNI) can't be IP addresses.
+    host,
+    ...(isIP(host) ? {} : { servername: host }),
+    rejectUnauthorized: cfg.tlsRejectUnauthorized ?? true,
+  }
+  client.on('setup', (connection: ldap.Client, next: (err?: Error | null) => void) => {
+    // ldapjs has no timeout for the TLS handshake itself.
+    let settled = false
+    const finish = (err?: Error | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      next(err)
+    }
+    const timer = setTimeout(() => finish(new Error('STARTTLS timed out')), LDAP_TIMEOUT_MS)
+    connection.starttls(tlsOptions, [], finish)
+  })
+}
+
 function createLdapClient(cfg: LdapConfig): ldap.Client {
   const client = ldap.createClient({
     url: cfg.url,
     tlsOptions: cfg.tlsEnabled
       ? { rejectUnauthorized: cfg.tlsRejectUnauthorized ?? true }
       : undefined,
-    timeout: 5000,
-    connectTimeout: 5000,
+    timeout: LDAP_TIMEOUT_MS,
+    connectTimeout: LDAP_TIMEOUT_MS,
   })
+  // tlsOptions above only take effect on ldaps:// addresses.
+  if (cfg.tlsEnabled && new URL(cfg.url).protocol === 'ldap:') requireStartTls(client, cfg)
   // ldapjs emits 'error' directly on the client for connection-level failures
   // (unreachable host, connect timeout) — these fire independently of any
   // bind/search callback. With zero listeners, Node's EventEmitter rethrows
@@ -107,7 +141,11 @@ function searchAsync(
 }
 
 function unbind(client: ldap.Client): void {
-  try { client.unbind() } catch { /* ignore */ }
+  try {
+    // Nothing to unbind if setup never finished, but the socket may be open.
+    if (client.connected) client.unbind()
+    else client.destroy()
+  } catch { /* ignore */ }
 }
 
 export interface LdapAuthResult {
