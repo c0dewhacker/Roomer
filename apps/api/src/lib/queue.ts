@@ -6,6 +6,7 @@ import { sendEmail, renderBookingConfirmed, renderBookingCancelled, renderBookin
 import { randomUUID } from 'crypto'
 import { pruneExpiredBlocklistEntries } from './token-blocklist.js'
 import { pruneLoginThrottle } from './login-throttle.js'
+import { noShowGraceStart } from './no-show.js'
 import { NotificationType } from '@roomer/shared'
 import { dispatchWebhook } from './webhook.js'
 import { lockAssetForQueue } from './booking.js'
@@ -1548,9 +1549,12 @@ async function handleAutoCompleteBookings(): Promise<void> {
 
 // ─── Worker: release-no-shows (cron every 10 min) ────────────────────────────
 
-async function handleReleaseNoShows(): Promise<void> {
+export async function handleReleaseNoShows(): Promise<void> {
   const org = await prisma.organisation.findFirst({
-    select: { noShowReleaseEnabled: true, checkInGraceMinutes: true, qrCheckInMode: true },
+    select: {
+      noShowReleaseEnabled: true, checkInGraceMinutes: true, qrCheckInMode: true,
+      defaultTimezone: true, workingHoursStart: true, workingHoursEnd: true,
+    },
   })
   if (!org) return
   const orgDefault = org.noShowReleaseEnabled
@@ -1578,7 +1582,7 @@ async function handleReleaseNoShows(): Promise<void> {
       endsAt: { gt: now },
     },
     select: {
-      id: true, userId: true, assetId: true, startsAt: true, endsAt: true,
+      id: true, userId: true, assetId: true, startsAt: true, endsAt: true, createdAt: true, approvedAt: true,
       asset: {
         select: {
           userAssignments: { select: { userId: true } },
@@ -1586,7 +1590,12 @@ async function handleReleaseNoShows(): Promise<void> {
             select: {
               noShowReleaseEnabled: true,
               qrCheckInMode: true,
-              building: { select: { noShowReleaseEnabled: true, qrCheckInMode: true } },
+              building: {
+                select: {
+                  noShowReleaseEnabled: true, qrCheckInMode: true,
+                  timezone: true, workingHoursStart: true, workingHoursEnd: true,
+                },
+              },
             },
           },
         },
@@ -1597,6 +1606,13 @@ async function handleReleaseNoShows(): Promise<void> {
   const noShows = candidates.filter((b) => {
     const isAssignee = b.asset.userAssignments.some((ua) => ua.userId === b.userId)
     if (isAssignee) return false
+    // The query above only bounds startsAt; the grace period can start later.
+    const building = b.asset.floor?.building
+    const graceStart = noShowGraceStart(b, building?.timezone ?? org.defaultTimezone, {
+      start: building?.workingHoursStart ?? org.workingHoursStart,
+      end: building?.workingHoursEnd ?? org.workingHoursEnd,
+    })
+    if (graceStart > cutoff) return false
     const floorOverride = b.asset.floor?.noShowReleaseEnabled
     const buildingOverride = b.asset.floor?.building?.noShowReleaseEnabled
     const enabled = floorOverride ?? buildingOverride ?? orgDefault

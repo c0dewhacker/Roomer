@@ -3,6 +3,7 @@ import type {
   Building,
   Floor,
   AssetWithStatus,
+  BookingHours,
   AssetAssignedUser,
   Booking,
   QueueEntry,
@@ -105,7 +106,7 @@ export const floorsApi = {
     )
   },
   getAvailability: (id: string, date: string) =>
-    api.get<{ data: { floorId: string; date: string; zones: Array<{ id: string; name: string; colour: string; assets: AssetWithStatus[] }>; resolvedTimezone: string } }>(`/floors/${id}/availability?date=${date}`),
+    api.get<{ data: { floorId: string; date: string; zones: Array<{ id: string; name: string; colour: string; assets: AssetWithStatus[] }>; resolvedTimezone: string; workingHours: BookingHours } }>(`/floors/${id}/availability?date=${date}`),
   getManagers: (id: string) =>
     api.get<{ data: Array<{ roleId: string; id: string; displayName: string; email: string }> }>(
       `/floors/${id}/managers`,

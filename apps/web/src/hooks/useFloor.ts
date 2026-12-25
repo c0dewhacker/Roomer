@@ -35,7 +35,11 @@ export function useFloorAvailability(floorId: string, date: Date) {
       // per-asset here (rather than returned as a separate top-level value)
       // so DeskPanel, which only receives one `desk` object, can read it
       // directly without a second hook/response to thread through.
-      return [...byId.values()].map((asset) => ({ ...asset, resolvedTimezone: res.data.resolvedTimezone }))
+      return [...byId.values()].map((asset) => ({
+        ...asset,
+        resolvedTimezone: res.data.resolvedTimezone,
+        workingHours: res.data.workingHours,
+      }))
     },
     staleTime: 10 * 1000,
   })

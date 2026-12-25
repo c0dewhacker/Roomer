@@ -150,6 +150,14 @@ export interface Asset {
 /** @deprecated Use Asset instead — desks are now Asset rows with isBookable: true */
 export type Desk = Asset
 
+/** A building's working hours, as HH:mm in its own timezone. */
+export interface BookingHours {
+  start: string
+  end: string
+  /** True when bookings outside these hours are rejected. */
+  enforce: boolean
+}
+
 export interface AssetWithStatus extends Omit<Asset, 'bookingStatus'> {
   bookingStatus: AssetBookingStatus
   rawBookingStatus?: BookableStatus
@@ -165,6 +173,8 @@ export interface AssetWithStatus extends Omit<Asset, 'bookingStatus'> {
   requiresApproval?: boolean
   /** Resolved building IANA timezone (building → org, see #72) — every asset on a floor shares one value. */
   resolvedTimezone?: string
+  /** What "Full Day" means in this building. */
+  workingHours?: BookingHours
 }
 /** @deprecated Use AssetWithStatus instead */
 export type DeskWithStatus = AssetWithStatus

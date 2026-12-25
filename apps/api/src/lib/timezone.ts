@@ -160,3 +160,27 @@ export function isWithinWorkingHours(startsAt: Date, endsAt: Date, timeZone: str
 
   return bookingStartMinutes >= windowStartMinutes && bookingEndMinutes <= windowEndMinutes
 }
+
+/**
+ * The clock times a "Full Day" booking covers: the building's working hours,
+ * whether or not they are enforced. Midnight-to-midnight was rejected outright
+ * under enforcement, and started the no-show grace period hours before anyone
+ * could arrive. Falls back to the whole day if the configured window is
+ * inverted (a building override combined with a later org change can do that).
+ */
+export function fullDayHours(hours: Pick<WorkingHours, 'start' | 'end'>): { start: string; end: string } {
+  return hours.start < hours.end ? { start: hours.start, end: hours.end } : { start: '00:00', end: '23:59' }
+}
+
+/** fullDayHours on one calendar day in `timeZone`, as real instants. */
+export function fullDayWindow(
+  year: number, month1to12: number, day: number, timeZone: string, hours: Pick<WorkingHours, 'start' | 'end'>,
+): { startsAt: Date; endsAt: Date } {
+  const { start, end } = fullDayHours(hours)
+  const [startH, startM] = start.split(':').map(Number)
+  const [endH, endM] = end.split(':').map(Number)
+  return {
+    startsAt: zonedWallClockToUtc(year, month1to12, day, startH, startM, timeZone),
+    endsAt: zonedWallClockToUtc(year, month1to12, day, endH, endM, timeZone),
+  }
+}

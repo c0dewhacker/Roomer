@@ -9,7 +9,7 @@ import { saveFloorPlan, deleteFile, openStoredFile, readStoredFile } from '../li
 import { checkGroupAccess } from './groups.js'
 import { cancelFutureBookingsForFloors, cancelQueueEntriesForFloors } from '../lib/queue.js'
 import { recordAuditLog } from '../lib/audit.js'
-import { zonedWallClockToUtc } from '../lib/timezone.js'
+import { fullDayHours, resolveWorkingHours, zonedWallClockToUtc } from '../lib/timezone.js'
 import { z } from 'zod'
 
 /**
@@ -786,7 +786,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
     // available when it's actually booked that evening — and misattributes
     // it to the 16th instead when that day is queried.
     const [floorForTz, orgForTz] = await Promise.all([
-      prisma.floor.findUnique({ where: { id }, select: { building: { select: { timezone: true } } } }),
+      prisma.floor.findUnique({ where: { id }, select: { buildingId: true, building: { select: { timezone: true } } } }),
       prisma.organisation.findFirst({ select: { defaultTimezone: true } }),
     ])
     if (!floorForTz) {
@@ -794,6 +794,9 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
     }
     const [year, month, day] = date.split('-').map(Number)
     const availabilityTimezone = floorForTz.building?.timezone ?? orgForTz?.defaultTimezone ?? 'UTC'
+    // Reported to the client so its "Full Day" matches the building's hours.
+    const workingHours = await resolveWorkingHours(prisma, floorForTz.buildingId)
+    const fullDay = fullDayHours(workingHours)
     const dayStart = zonedWallClockToUtc(year, month, day, 0, 0, availabilityTimezone)
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000 - 1)
     // The requested date's own weekday, independent of dayStart — for a
@@ -1072,7 +1075,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
       }
     })
 
-    return reply.status(200).send({ data: { floorId: floor.id, date, zones, resolvedTimezone } })
+    return reply.status(200).send({ data: { floorId: floor.id, date, zones, resolvedTimezone, workingHours: { ...fullDay, enforce: workingHours.enforce } } })
   })
 }
 

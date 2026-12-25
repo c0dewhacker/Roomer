@@ -33,7 +33,7 @@ import { getDateFormat } from '@/lib/dateFormat'
 import { useAuthStore } from '@/stores/auth'
 import { assetsApi, usersApi, settingsApi, recurringBookingsApi } from '@/lib/api'
 import type { AssetWithStatus } from '@/types'
-import { WEEKDAYS, type TimePreset } from './desk-panel-model'
+import { WEEKDAYS, presetTimes, type TimePreset } from './desk-panel-model'
 
 interface DeskPanelProps {
   desk: AssetWithStatus | null
@@ -683,16 +683,17 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const getRecurringTimes = (): { startTime: string; endTime: string } => {
-    if (timePreset === 'full') return { startTime: '00:00', endTime: '23:59' }
-    if (timePreset === 'am') return { startTime: '08:00', endTime: '13:00' }
-    if (timePreset === 'pm') return { startTime: '13:00', endTime: '18:00' }
-    return { startTime: customStart, endTime: customEnd }
+  // One mapping for one-off, recurring and queue requests alike.
+  const timesFor = (preset: TimePreset) =>
+    presetTimes(preset, desk?.workingHours, { start: customStart, end: customEnd })
+  const presetLabel = (preset: Exclude<TimePreset, 'custom'>, name: string) => {
+    const { start, end } = timesFor(preset)
+    return `${name} (${start} – ${end})`
   }
 
   const createRecurring = useMutation({
     mutationFn: () => {
-      const { startTime, endTime } = getRecurringTimes()
+      const { start: startTime, end: endTime } = timesFor(timePreset)
 
       // startTime/endTime/firstDate/dayOfWeek are sent as plain wall-clock
       // values, unconverted — the API now interprets them as local time in
@@ -773,26 +774,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     const tz = desk?.resolvedTimezone ?? 'UTC'
     const startYmd = { y: date.getFullYear(), m: date.getMonth() + 1, d: date.getDate() }
     const endYmd = { y: endDate.getFullYear(), m: endDate.getMonth() + 1, d: endDate.getDate() }
-    if (timePreset === 'full') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 0, 0, tz),
-        end: zonedWallClockToUtc(endYmd.y, endYmd.m, endYmd.d, 23, 59, tz),
-      }
-    }
-    if (timePreset === 'am') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 8, 0, tz),
-        end: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 13, 0, tz),
-      }
-    }
-    if (timePreset === 'pm') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 13, 0, tz),
-        end: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 18, 0, tz),
-      }
-    }
-    const [sh, sm] = customStart.split(':').map(Number)
-    const [eh, em] = customEnd.split(':').map(Number)
+    const { start, end } = timesFor(timePreset)
+    const [sh, sm] = start.split(':').map(Number)
+    const [eh, em] = end.split(':').map(Number)
     return {
       start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, sh, sm, tz),
       end: zonedWallClockToUtc(endYmd.y, endYmd.m, endYmd.d, eh, em, tz),
@@ -1043,9 +1027,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day (all day)</SelectItem>
-                      <SelectItem value="am" disabled={isMultiDay && !isRecurring}>Morning (08:00 – 13:00)</SelectItem>
-                      <SelectItem value="pm" disabled={isMultiDay && !isRecurring}>Afternoon (13:00 – 18:00)</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am" disabled={isMultiDay && !isRecurring}>{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm" disabled={isMultiDay && !isRecurring}>{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom time</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1352,9 +1336,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day</SelectItem>
-                      <SelectItem value="am">Morning</SelectItem>
-                      <SelectItem value="pm">Afternoon</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am">{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm">{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1482,9 +1466,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day</SelectItem>
-                      <SelectItem value="am">Morning</SelectItem>
-                      <SelectItem value="pm">Afternoon</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am">{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm">{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom</SelectItem>
                     </SelectContent>
                   </Select>
