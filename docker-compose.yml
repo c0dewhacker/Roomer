@@ -22,12 +22,16 @@ services:
       timeout: 5s
       retries: 5
 
+  # Development only: catches email instead of delivering it. Start it with
+  # `docker compose --profile dev up -d`. Its inbox has no login and holds every
+  # message, sign-in and claim links included, so it is open to this machine only.
   mailpit:
     image: axllent/mailpit
+    profiles: [dev]
     restart: unless-stopped
     ports:
-      - "1025:1025"   # SMTP
-      - "8025:8025"   # Web UI
+      - "127.0.0.1:1025:1025"   # SMTP
+      - "127.0.0.1:8025:8025"   # Web UI
 
   # ── Application ───────────────────────────────────────────────────────────
 
@@ -71,10 +75,15 @@ services:
       ROOMER_S3_ACCESS_KEY_ID: ${ROOMER_S3_ACCESS_KEY_ID:-}
       ROOMER_S3_SECRET_ACCESS_KEY: ${ROOMER_S3_SECRET_ACCESS_KEY:-}
       ROOMER_S3_PREFIX: ${ROOMER_S3_PREFIX:-}
-      ROOMER_SMTP_HOST: mailpit
-      ROOMER_SMTP_PORT: "1025"
-      ROOMER_SMTP_SECURE: "false"
-      ROOMER_EMAIL_FROM: ${ROOMER_EMAIL_FROM:-noreply@roomer.local}
+      # Outgoing email. No value here on purpose: each one is passed through from
+      # .env only if set there. Those left out are configured in the app under
+      # Settings > Email, where a variable that is set, even to nothing, is locked.
+      ROOMER_SMTP_HOST:
+      ROOMER_SMTP_PORT:
+      ROOMER_SMTP_SECURE:
+      ROOMER_SMTP_USER:
+      ROOMER_SMTP_PASS:
+      ROOMER_EMAIL_FROM:
       # Admin account — always created on first start.
       # If ROOMER_SEED_ADMIN_PASSWORD is not set a random password is generated
       # and printed once to logs — check with: docker compose logs api
