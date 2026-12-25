@@ -2137,7 +2137,9 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
     },
   )
 
-  // GET /:id/bookings?from=ISO&to=ISO — bookings for this asset
+  // GET /:id/bookings?from=ISO&to=ISO — bookings for this asset. Managers of
+  // the floor get full details; everyone else gets their own bookings plus the
+  // bare times at which the asset is taken.
   fastify.get('/:id/bookings', { preHandler: [requireAuth] }, async (request, reply) => {
     const { id } = request.params as { id: string }
     const queryResult = z.object({
@@ -2169,17 +2171,28 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       if (to) (where['startsAt'] as Record<string, unknown>)['lt'] = new Date(to)
     }
 
+    const canSeeDetails = request.user.globalRole === GlobalRole.SUPER_ADMIN
+      || (!!asset.floorId && await isFloorManagerForFloor(request.user.id, asset.floorId))
+    if (!canSeeDetails) {
+      where['OR'] = [
+        { userId: request.user.id },
+        { status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] } },
+      ]
+    }
+
     const bookings = await prisma.booking.findMany({
       where,
-      // Any user with floor access can view an asset's booking history —
-      // guestCheckInToken (a bare, unauthenticated credential) must not
-      // leak here even though guestName/guestEmail are fine to show.
+      // guestCheckInToken is a bare, unauthenticated credential, so it is
+      // withheld even from managers.
       omit: { guestCheckInToken: true },
       include: { user: { select: { id: true, displayName: true, email: true } } },
       orderBy: { startsAt: 'asc' },
     })
 
-    return reply.status(200).send({ data: bookings })
+    const data = canSeeDetails
+      ? bookings
+      : bookings.map((b) => (b.userId === request.user.id ? b : { startsAt: b.startsAt, endsAt: b.endsAt }))
+    return reply.status(200).send({ data })
   })
 
   // GET /:id/qr-status — landing-page data for a scanned desk QR code.

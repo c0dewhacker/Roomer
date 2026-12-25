@@ -73,7 +73,8 @@ const userImportRowSchema = z.object({
   // .trim() before .min(1) — see schemas/department.ts for why.
   display_name: z.string().trim().min(1, 'display_name is required').max(255),
   password: z.string().min(12).optional(),
-  global_role: z.enum(['USER', 'SUPER_ADMIN']).default('USER'),
+  // Absent leaves an existing user's role alone; new users become USER.
+  global_role: z.enum(['USER', 'SUPER_ADMIN']).optional(),
   access_groups: z.string().optional(),
   send_welcome_email: z.string().optional().transform((v) => v !== 'false' && v !== '0'),
 })
@@ -346,6 +347,8 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
           where: { id },
           data: {
             ...result.data,
+            // An admin's decision replaces any block LDAP sync applied.
+            ...(result.data.accountStatus !== undefined ? { blockedByLdapSync: false } : {}),
             // An admin explicitly setting the role marks it MANUAL so directory
             // sync will not later downgrade it.
             ...(result.data.globalRole !== undefined ? { globalRoleSource: RoleSource.MANUAL } : {}),
@@ -870,12 +873,11 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
       const errors: Array<{ row: number; message: string }> = []
 
       // Validate all rows first. A CSV blank cell parses to '' (not absent), but
-      // password/global_role are meant to be optional-with-a-default (see the
-      // CSV column help text and downloadable template, which both show blank
-      // password/global_role cells) — z.optional()/z.default() only apply to
-      // undefined, not ''. Without stripping empty strings here, an ordinary
-      // blank cell rejects the whole row instead of falling back to a random
-      // password / USER role as documented.
+      // password/global_role are optional (see the CSV column help text and
+      // downloadable template, which both show blank password/global_role
+      // cells) — z.optional() only applies to undefined, not ''. Without
+      // stripping empty strings here, an ordinary blank cell rejects the whole
+      // row instead of being treated as not given.
       type ValidRow = z.infer<typeof userImportRowSchema>
       const validRows: Array<{ index: number; row: ValidRow }> = []
       for (let i = 0; i < body.data.rows.length; i++) {
@@ -920,24 +922,23 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
           let userId: string
 
           if (existing) {
-            // Same guard as PATCH /users/:id — a roster CSV with no global_role
-            // column defaults every row to 'USER' (see userImportRowSchema), so
-            // an "all employees" import that happens to include the org's sole
-            // super admin would otherwise silently demote them and lock the org
+            // Same guard as PATCH /users/:id — a CSV that lists the org's sole
+            // super admin as USER would otherwise demote them and lock the org
             // out with no path back except direct DB access. lockSuperAdminGuard
             // serialises this against the other three guarded paths (PATCH
             // /users/:id, IdP group-mapping sync, SCIM) so a concurrent request
             // demoting a different admin can't race this row past the check.
             const couldDemote = existing.globalRole === GlobalRole.SUPER_ADMIN
               && existing.accountStatus === 'ACTIVE'
-              && (row.global_role as typeof existing.globalRole) !== GlobalRole.SUPER_ADMIN
+              && row.global_role !== undefined
+              && row.global_role !== GlobalRole.SUPER_ADMIN
 
             await prisma.$transaction(async (tx) => {
-              let nextGlobalRole: typeof existing.globalRole = row.global_role as typeof existing.globalRole
+              let nextGlobalRole = row.global_role
               if (couldDemote) {
                 await lockSuperAdminGuard(tx)
                 if (await wouldRemoveLastActiveSuperAdmin(tx, existing.id)) {
-                  nextGlobalRole = existing.globalRole
+                  nextGlobalRole = undefined
                   errors.push({ row: index + 2, message: `Cannot demote ${row.email} — they are the last active super admin; role left unchanged` })
                 }
               }
@@ -948,7 +949,7 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
               // here would silently fail to match with a P2025.
               await tx.user.update({
                 where: { id: existing.id },
-                data: { displayName: row.display_name, globalRole: nextGlobalRole },
+                data: { displayName: row.display_name, ...(nextGlobalRole ? { globalRole: nextGlobalRole } : {}) },
               })
             })
             userId = existing.id
@@ -956,13 +957,14 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
           } else {
             const password = row.password?.trim() || crypto.randomBytes(12).toString('base64url')
             const passwordHash = await bcryptjs.hash(password, 12)
+            const globalRole = (row.global_role ?? GlobalRole.USER) as GlobalRole
             const user = await prisma.user.create({
-              data: { email: row.email, displayName: row.display_name, passwordHash, globalRole: row.global_role as GlobalRole },
+              data: { email: row.email, displayName: row.display_name, passwordHash, globalRole },
               select: { id: true },
             })
             userId = user.id
             created++
-            dispatchWebhook('user.created', { id: userId, email: row.email, displayName: row.display_name, globalRole: row.global_role as GlobalRole }).catch(() => {})
+            dispatchWebhook('user.created', { id: userId, email: row.email, displayName: row.display_name, globalRole }).catch(() => {})
             if (row.send_welcome_email) {
               enqueueNotification({ type: NotificationType.WELCOME, userId }).catch(() => {})
             }

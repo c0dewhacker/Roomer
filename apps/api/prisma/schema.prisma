@@ -702,6 +702,9 @@ model User {
   provider                 AuthProvider  @default(LOCAL)
   externalId               String?
   accountStatus            AccountStatus @default(ACTIVE)
+  /// True only while the account is blocked because LDAP sync no longer found it
+  /// in the directory. Sync may lift that block, never one set by a person or SCIM.
+  blockedByLdapSync        Boolean       @default(false)
   globalRole               GlobalRole    @default(USER)
   /// Provenance of globalRole. When IDP, directory sync may downgrade it; when
   /// MANUAL (an admin set it), sync leaves it untouched.

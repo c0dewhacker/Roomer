@@ -7,12 +7,13 @@ import { env } from '../env.js'
 import { PgSessionStore } from '../lib/session-store.js'
 
 // Session is kept exclusively for OIDC redirect-flow state storage
-// (nonce + state parameters that must survive the browser round-trip).
+// (nonce, state and PKCE verifier, which must survive the browser round-trip).
 // User identity is carried in signed JWT cookies, not in session data.
 declare module 'fastify' {
   interface Session {
     oidcState?: string
     oidcNonce?: string
+    oidcCodeVerifier?: string
   }
 }
 

@@ -251,9 +251,15 @@ async function runLdapSync(cfg: LdapConfig): Promise<LdapSyncResult> {
           await prisma.user.update({
             where: { email },
             data: {
-              displayName, accountStatus: 'ACTIVE', provider: 'LDAP', externalId: dn,
+              displayName, provider: 'LDAP', externalId: dn,
               ...(managerAttr ? { managerExternalRef: managerRef } : {}),
             },
+          })
+          // Back in the directory: lift a block that an earlier sync applied for
+          // being absent, but never a suspension made by an admin or SCIM.
+          await prisma.user.updateMany({
+            where: { id: existing.id, accountStatus: 'BLOCKED', blockedByLdapSync: true },
+            data: { accountStatus: 'ACTIVE', blockedByLdapSync: false },
           })
           result.updated++
         } else {
@@ -328,8 +334,10 @@ async function runLdapSync(cfg: LdapConfig): Promise<LdapSyncResult> {
 
           if (safe.length > 0) {
             await tx.user.updateMany({
-              where: { id: { in: safe.map((u) => u.id) } },
-              data: { accountStatus: 'BLOCKED' },
+              // Still ACTIVE: someone suspended since the query above stays
+              // suspended by whoever did it, not by this sync.
+              where: { id: { in: safe.map((u) => u.id) }, accountStatus: 'ACTIVE' },
+              data: { accountStatus: 'BLOCKED', blockedByLdapSync: true },
             })
           }
           return safe

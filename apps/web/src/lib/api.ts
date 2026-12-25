@@ -275,13 +275,6 @@ export const assetsApi = {
     '/assets/bulk-import',
     { floorId, assets },
   ),
-  // Bookings for an asset
-  getBookings: (id: string, params?: { status?: string; date?: string }) => {
-    const qs = new URLSearchParams()
-    if (params?.status) qs.set('status', params.status)
-    if (params?.date) qs.set('date', params.date)
-    return api.get<{ data: Booking[] }>(`/assets/${id}/bookings${qs.toString() ? `?${qs}` : ''}`)
-  },
   createCategory: (body: { name: string; description?: string; defaultIsBookable?: boolean; defaultIcon?: string; colour?: string }) =>
     api.post<{ data: AssetCategory }>('/assets/categories', body),
   updateCategory: (id: string, body: { name?: string; description?: string; defaultIsBookable?: boolean; defaultIcon?: string | null; colour?: string }) =>

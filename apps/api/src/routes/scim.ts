@@ -39,8 +39,9 @@ async function isGroupPrivileged(groupId: string): Promise<boolean> {
 
 /**
  * Same reasoning as isGroupPrivileged, applied to the user record itself —
- * true when this user is a SUPER_ADMIN or holds any individual
- * (non-group) BUILDING_ADMIN/FLOOR_MANAGER UserResourceRole.
+ * true when this user is a SUPER_ADMIN or holds any BUILDING_ADMIN/
+ * FLOOR_MANAGER role, whether granted individually (UserResourceRole) or
+ * through membership of a privileged group.
  *
  * SSO account-linking (findOrCreateSsoUser, auth-enterprise.ts) matches
  * purely by email, and refuses to link only when the existing account has
@@ -55,10 +56,20 @@ async function isGroupPrivileged(groupId: string): Promise<boolean> {
 async function isUserPrivileged(userId: string): Promise<boolean> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { globalRole: true, _count: { select: { resourceRoles: true } } },
+    select: {
+      globalRole: true,
+      _count: {
+        select: {
+          resourceRoles: true,
+          groupMemberships: {
+            where: { group: { OR: [{ globalRole: GlobalRole.SUPER_ADMIN }, { groupResourceRoles: { some: {} } }] } },
+          },
+        },
+      },
+    },
   })
   if (!user) return false
-  return user.globalRole === GlobalRole.SUPER_ADMIN || user._count.resourceRoles > 0
+  return user.globalRole === GlobalRole.SUPER_ADMIN || user._count.resourceRoles > 0 || user._count.groupMemberships > 0
 }
 
 
@@ -431,7 +442,7 @@ function registerUsers(fastify: FastifyInstance): void {
             ...(email ? { email } : {}),
             ...(displayName ? { displayName } : {}),
             ...(externalId !== undefined ? { externalId } : {}),
-            ...(active !== undefined ? { accountStatus: active ? 'ACTIVE' : 'BLOCKED' } : {}),
+            ...(active !== undefined ? { accountStatus: active ? 'ACTIVE' : 'BLOCKED', blockedByLdapSync: false } : {}),
             ...(departmentId !== undefined ? { departmentId } : {}),
           },
           select: userSelect,
@@ -547,7 +558,11 @@ function registerUsers(fastify: FastifyInstance): void {
         const before = await tx.user.findUnique({ where: { id }, select: userSelect })
         const updated = await tx.user.update({
           where: { id },
-          data: { ...userPatch, ...(departmentId !== undefined ? { departmentId } : {}) },
+          data: {
+            ...userPatch,
+            ...(userPatch.accountStatus ? { blockedByLdapSync: false } : {}),
+            ...(departmentId !== undefined ? { departmentId } : {}),
+          },
           select: userSelect,
         })
         await recordAuditLog(tx, {
@@ -614,7 +629,7 @@ function registerUsers(fastify: FastifyInstance): void {
           throw Object.assign(new Error('LAST_SUPER_ADMIN'), { code: 'LAST_SUPER_ADMIN' })
         }
         const before = await tx.user.findUnique({ where: { id }, select: { accountStatus: true } })
-        const updated = await tx.user.update({ where: { id }, data: { accountStatus: 'BLOCKED' }, select: { id: true, email: true } })
+        const updated = await tx.user.update({ where: { id }, data: { accountStatus: 'BLOCKED', blockedByLdapSync: false }, select: { id: true, email: true } })
         await recordAuditLog(tx, {
           actorId: null,
           action: 'user.scim_deprovisioned',
