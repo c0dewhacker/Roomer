@@ -10,7 +10,7 @@ import { syncLdapUsers, getLdapConfig } from '../lib/ldap.js'
 import { hashScimToken, generateScimToken } from '../lib/scim-helpers.js'
 import { findAuthConfig, listAuthConfigs, upsertAuthConfig } from '../lib/prisma.js'
 import { idpGroupMatchesAny } from '../lib/group-mapping.js'
-import { saveBrandingImage, deleteFile } from '../lib/storage.js'
+import { saveBrandingImage, deleteFile, isInvalidImageError } from '../lib/storage.js'
 import { DEFAULT_TEMPLATE_STRINGS, interpolateTemplate, stripHtmlToText, formatDate, sendEmail, resetMailer } from '../lib/mailer.js'
 import { encrypt } from '../lib/encryption.js'
 import { ENV_SMTP_OVERRIDES, getStoredEmailConfig, getEffectiveSmtpForDisplay, type StoredEmailConfig } from '../lib/smtp-config.js'
@@ -533,7 +533,15 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
       }
       // The file save (disk I/O) stays outside the transaction below — only
       // the read-merge-write of the branding JSON column needs the lock.
-      const relPath = await saveBrandingImage(file, 'logo')
+      let relPath: string
+      try {
+        relPath = await saveBrandingImage(file, 'logo')
+      } catch (err) {
+        if (isInvalidImageError(err)) {
+          return reply.status(400).send({ error: { message: 'Invalid image file', code: 'INVALID_FILE' } })
+        }
+        throw err
+      }
       let previousLogoPath: string | undefined
       try {
         previousLogoPath = await prisma.$transaction(async (tx) => {
@@ -576,7 +584,15 @@ export async function settingsRoutes(fastify: FastifyInstance): Promise<void> {
       if (!file) {
         return reply.status(400).send({ error: { message: 'No file uploaded', code: 'NO_FILE' } })
       }
-      const relPath = await saveBrandingImage(file, 'favicon')
+      let relPath: string
+      try {
+        relPath = await saveBrandingImage(file, 'favicon')
+      } catch (err) {
+        if (isInvalidImageError(err)) {
+          return reply.status(400).send({ error: { message: 'Invalid image file', code: 'INVALID_FILE' } })
+        }
+        throw err
+      }
       let previousFaviconPath: string | undefined
       try {
         previousFaviconPath = await prisma.$transaction(async (tx) => {
