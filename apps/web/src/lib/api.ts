@@ -210,7 +210,7 @@ export const assetsApi = {
     height?: number
     rotation?: number
   }) => api.post<{ data: Asset }>('/assets', body),
-  update: (id: string, body: Partial<Asset> & {
+  update: (id: string, body: Partial<Omit<Asset, 'bookingLabel'>> & {
     isBookable?: boolean
     bookingLabel?: string | null
     amenities?: string[]
@@ -334,7 +334,7 @@ export const bookingsApi = {
   get: (id: string) => api.get<{ data: Booking }>(`/bookings/${id}`),
   create: (body: { assetId: string; startsAt: string; endsAt: string; notes?: string; attendeeCount?: number; guestName?: string; guestEmail?: string }) =>
     api.post<{ data: Booking }>('/bookings', body),
-  update: (id: string, body: Partial<{ startsAt: string; endsAt: string; notes: string; attendeeCount: number | null }>) =>
+  update: (id: string, body: Partial<{ startsAt: string; endsAt: string; notes: string | null; attendeeCount: number | null }>) =>
     api.patch<{ data: Booking }>(`/bookings/${id}`, body),
   cancel: (id: string) => api.delete<{ data: { ok: true } }>(`/bookings/${id}`),
   checkIn: (id: string) => api.post<{ data: { id: string; checkedInAt: string } }>(`/bookings/${id}/check-in`),
@@ -447,7 +447,7 @@ export const usersApi = {
   removeResourceRole: (userId: string, roleId: string) =>
     api.delete<{ data: { ok: true } }>(`/users/${userId}/resource-roles/${roleId}`),
   bulkImport: (rows: Array<Record<string, string>>) =>
-    api.post<{ data: { created: number; updated: number; errors: Array<{ row: number; message: string }> } }>(
+    api.post<{ data: { created: number; updated: number; errors: Array<{ row: number; message: string }>; generatedPasswords: Array<{ email: string; password: string }> } }>(
       '/users/bulk-import',
       { rows },
     ),

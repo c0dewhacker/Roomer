@@ -3,7 +3,7 @@ import type { User } from '@prisma/client'
 import { toZonedTime } from 'date-fns-tz'
 import { GlobalRole } from '@roomer/shared'
 import { checkGroupAccess } from '../routes/groups.js'
-import { resolveBuildingTimezone, resolveWorkingHours, isWithinWorkingHours } from './timezone.js'
+import { resolveBuildingTimezone, resolveWorkingHours, isWithinWorkingHours, localDateStr } from './timezone.js'
 
 /**
  * Single advisory-lock class shared by EVERY code path that creates a CONFIRMED
@@ -243,13 +243,54 @@ export function isNotAlreadyElapsed(endsAt: Date): boolean {
   return endsAt > new Date()
 }
 
+/** Rejects a slot chosen by a user that is already over, or starts before today. */
+export async function assertNotInPast(
+  client: Prisma.TransactionClient,
+  assetId: string,
+  slot: { startsAt: Date; endsAt: Date },
+  // Shortening a multi-day booking already under way keeps its past start.
+  currentStart?: Date,
+): Promise<BookabilityResult> {
+  if (!isNotAlreadyElapsed(slot.endsAt)) return deny(400, 'ALREADY_ELAPSED', 'This time slot has already passed')
+  if (slot.startsAt.getTime() === currentStart?.getTime()) return { ok: true }
+  const asset = await client.asset.findUnique({ where: { id: assetId }, select: { floor: { select: { buildingId: true } } } })
+  const timeZone = await resolveBuildingTimezone(client, asset?.floor?.buildingId)
+  // Earlier today is fine: that is how someone books the rest of a full day.
+  if (localDateStr(slot.startsAt, timeZone) < localDateStr(new Date(), timeZone)) {
+    return deny(400, 'STARTS_IN_PAST', 'Bookings cannot start before today')
+  }
+  return { ok: true }
+}
+
 /**
- * Rejects a new ad-hoc booking once the user already holds
- * maxBookingsPerUser confirmed, not-yet-ended bookings. Checked at the moment
- * a single Booking row is about to be created (direct booking, queue claim) —
- * deliberately NOT applied to recurring series creation, which would make the
- * default 12-week/5-booking combination reject nearly every series outright;
- * recurring commitments are governed by maxRecurringBookingWeeks instead.
+ * Applies maxAdvanceBookingDays to both ends of a single booking. Limiting the
+ * end as well is what caps its length. The end gets one extra day so a booking
+ * that starts on the last allowed day can run past midnight.
+ */
+export async function assertWithinAdvanceWindow(
+  client: Prisma.TransactionClient,
+  user: Pick<User, 'globalRole'>,
+  slot: { startsAt: Date; endsAt: Date },
+): Promise<BookabilityResult> {
+  if (user.globalRole === GlobalRole.SUPER_ADMIN) return { ok: true }
+  const org = await client.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
+  const days = org?.maxAdvanceBookingDays
+  if (!days) return { ok: true }
+  if (!isWithinAdvanceBookingWindow(slot.startsAt, days)) {
+    return deny(400, 'MAX_ADVANCE_EXCEEDED', `Bookings cannot be made more than ${days} days in advance`)
+  }
+  if (!isWithinAdvanceBookingWindow(slot.endsAt, days + 1)) {
+    return deny(400, 'BOOKING_TOO_LONG', `Bookings must end within the next ${days} days`)
+  }
+  return { ok: true }
+}
+
+/**
+ * Rejects a new booking or recurring series once the user already holds
+ * maxBookingsPerUser active, not-yet-ended ones. A recurring series counts as
+ * one however many occurrences it has: counting each would reject nearly every
+ * series outright under the default limit of 5, and leave its owner unable to
+ * book anything else. Its length is capped by maxRecurringBookingWeeks.
  *
  * Guest bookings (guestName set — see #79) are excluded from both the count
  * and the check itself: maxBookingsPerUser caps how many desks a person is
@@ -265,9 +306,12 @@ export async function assertUnderBookingQuota(
   if (isSuperAdmin || isGuestBooking) return { ok: true }
   const org = await client.organisation.findFirst({ select: { maxBookingsPerUser: true } })
   if (!org?.maxBookingsPerUser) return { ok: true }
-  const activeCount = await client.booking.count({
+  const active = await client.booking.groupBy({
+    by: ['recurringRuleId'],
     where: { userId, status: { in: ['CONFIRMED', 'PENDING_APPROVAL', 'BALLOT_OFFERED'] }, endsAt: { gt: new Date() }, guestName: null },
+    _count: true,
   })
+  const activeCount = active.reduce((sum, group) => sum + (group.recurringRuleId ? 1 : group._count), 0)
   if (activeCount >= org.maxBookingsPerUser) {
     return deny(409, 'MAX_BOOKINGS_EXCEEDED', `You already have ${org.maxBookingsPerUser} active bookings, the maximum allowed`)
   }

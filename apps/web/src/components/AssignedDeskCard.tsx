@@ -66,7 +66,7 @@ export function MakeAvailableDialog({
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const assetLabel = assignment.asset.bookingLabel ?? assignment.asset.name
+  const assetLabel = assignment.asset.name
   const location = [
     assignment.asset.floor?.building.name,
     assignment.asset.floor?.name,

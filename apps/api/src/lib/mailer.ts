@@ -587,7 +587,7 @@ export function renderWeeklyReport(
      <div class="detail">
        <dl>
          <dt>Overall utilisation</dt><dd>${stats.overallUtilisationPct}%</dd>
-         <dt>Confirmed bookings</dt><dd>${stats.totalBookings}</dd>
+         <dt>Bookings</dt><dd>${stats.totalBookings}</dd>
          <dt>Unique bookers</dt><dd>${stats.uniqueBookers}</dd>
          <dt>Cancelled bookings</dt><dd>${stats.cancelledBookings}</dd>
          <dt>No-shows</dt><dd>${stats.noShowBookings}</dd>
@@ -596,7 +596,7 @@ export function renderWeeklyReport(
      <a href="${env.APP_URL}/admin/reports" class="btn">View Full Report</a>
      <p style="font-size:12px;color:#a1a1aa;margin-top:24px;">You're receiving this because weekly report emails are enabled for your organisation. Turn them off in Settings.</p>`,
   )
-  const text = `Hi ${user.displayName},\n\nWeekly utilisation summary — ${stats.rangeLabel}\n\nOverall utilisation: ${stats.overallUtilisationPct}%\nConfirmed bookings: ${stats.totalBookings}\nUnique bookers: ${stats.uniqueBookers}\nCancelled bookings: ${stats.cancelledBookings}\nNo-shows: ${stats.noShowBookings}\n\nFull report: ${env.APP_URL}/admin/reports`
+  const text = `Hi ${user.displayName},\n\nWeekly utilisation summary — ${stats.rangeLabel}\n\nOverall utilisation: ${stats.overallUtilisationPct}%\nBookings: ${stats.totalBookings}\nUnique bookers: ${stats.uniqueBookers}\nCancelled bookings: ${stats.cancelledBookings}\nNo-shows: ${stats.noShowBookings}\n\nFull report: ${env.APP_URL}/admin/reports`
   return { subject, html, text }
 }
 

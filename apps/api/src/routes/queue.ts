@@ -7,6 +7,8 @@ import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
 import { dispatchWebhook } from '../lib/webhook.js'
 import {
   assertBookable,
+  assertNotInPast,
+  assertWithinAdvanceWindow,
   assertUnderBookingQuota,
   hasBlockingOverlap,
   checkZoneGroupOverlap,
@@ -14,7 +16,6 @@ import {
   lockAssetForQueue,
   lockUserForBookingQuota,
   isOverlapConstraintViolation,
-  isWithinAdvanceBookingWindow,
 } from '../lib/booking.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { z } from 'zod'
@@ -108,6 +109,11 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
     const gate = await assertBookable(prisma, request.user, assetId, wantedStartsAt, wantedEndsAt)
     if (!gate.ok) {
       return reply.status(gate.status).send({ error: { message: gate.message, code: gate.code } })
+    }
+
+    const notPast = await assertNotInPast(prisma, assetId, { startsAt: wantedStartsAt, endsAt: wantedEndsAt })
+    if (!notPast.ok) {
+      return reply.status(notPast.status).send({ error: { message: notPast.message, code: notPast.code } })
     }
 
     // Count + create in one transaction with advisory lock to prevent position race.
@@ -284,13 +290,9 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
     // by queueing behind a far-future booking (e.g. one occurrence of a
     // recurring series, which has its own separate horizon) and claiming
     // once that booking was cancelled and freed the slot.
-    if (entry.user.globalRole !== GlobalRole.SUPER_ADMIN) {
-      const org = await prisma.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
-      if (!isWithinAdvanceBookingWindow(entry.wantedStartsAt, org?.maxAdvanceBookingDays)) {
-        return reply.status(400).send({
-          error: { message: `Bookings cannot be made more than ${org?.maxAdvanceBookingDays} days in advance`, code: 'MAX_ADVANCE_EXCEEDED' },
-        })
-      }
+    const window = await assertWithinAdvanceWindow(prisma, entry.user, { startsAt: entry.wantedStartsAt, endsAt: entry.wantedEndsAt })
+    if (!window.ok) {
+      return reply.status(window.status).send({ error: { message: window.message, code: window.code } })
     }
 
     const quota = await assertUnderBookingQuota(prisma, entry.userId, entry.user.globalRole === GlobalRole.SUPER_ADMIN)
@@ -431,13 +433,9 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
     // See the matching comment in /claim-by-token — claiming creates a real
     // CONFIRMED booking, which must pass the org's advance-booking cap the
     // same way POST /bookings does, even though joining the queue didn't.
-    if (request.user.globalRole !== GlobalRole.SUPER_ADMIN) {
-      const org = await prisma.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
-      if (!isWithinAdvanceBookingWindow(entry.wantedStartsAt, org?.maxAdvanceBookingDays)) {
-        return reply.status(400).send({
-          error: { message: `Bookings cannot be made more than ${org?.maxAdvanceBookingDays} days in advance`, code: 'MAX_ADVANCE_EXCEEDED' },
-        })
-      }
+    const window = await assertWithinAdvanceWindow(prisma, request.user, { startsAt: entry.wantedStartsAt, endsAt: entry.wantedEndsAt })
+    if (!window.ok) {
+      return reply.status(window.status).send({ error: { message: window.message, code: window.code } })
     }
 
     const quota = await assertUnderBookingQuota(prisma, request.user.id, request.user.globalRole === GlobalRole.SUPER_ADMIN)

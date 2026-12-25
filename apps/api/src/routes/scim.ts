@@ -11,7 +11,7 @@ import { recordAuditLog } from '../lib/audit.js'
 import {
   userToScim, groupToScim, scimError, listResponse, parseScimFilter,
   applyUserPatchOps, applyGroupPatchOps, hashScimToken, coerceScimActive, lockScimEmail, lockScimGroupName,
-  SCIM_SCHEMAS,
+  SCIM_SCHEMAS, memberIds, type GroupPatch,
 } from '../lib/scim-helpers.js'
 import { env } from '../env.js'
 
@@ -791,18 +791,19 @@ function registerGroups(fastify: FastifyInstance): void {
     reply.header('Content-Type', SCIM_CONTENT_TYPE).send(groupToScim(group, members))
   })
 
-  // PATCH /Groups/:id — add/remove members, rename
-  fastify.patch('/Groups/:id', { preHandler: [scimAuth] }, async (request, reply) => {
-    const { id } = request.params as { id: string }
-    const body = request.body as { Operations?: Array<{ op: string; path?: string; value?: unknown }> }
-    const patch = applyGroupPatchOps(body.Operations ?? [])
-
+  // Renames a group and changes its members, for PATCH and PUT alike. Returns
+  // the SCIM error to send, or null once everything is applied.
+  const updateGroup = async (
+    id: string,
+    patch: GroupPatch,
+    request: FastifyRequest,
+  ): Promise<ReturnType<typeof scimError> | null> => {
     const group = await prisma.userGroup.findUnique({
       where: { id },
       select: { ...groupSelect, members: patch.replaceMemberIds !== null ? { select: { userId: true } } : false },
     })
     if (!group) {
-      return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `Group ${id} not found`))
+      return scimError(404, `Group ${id} not found`)
     }
 
     // A "replace members" op carries the complete new membership, not an
@@ -824,11 +825,10 @@ function registerGroups(fastify: FastifyInstance): void {
     }
 
     if ((patch.addMemberIds.length > 0 || patch.removeMemberIds.length > 0) && await isGroupPrivileged(id)) {
-      return reply.status(403).header('Content-Type', SCIM_CONTENT_TYPE)
-        .send(scimError(403, 'SCIM cannot modify membership of a group that grants admin or manager privileges'))
+      return scimError(403, 'SCIM cannot modify membership of a group that grants admin or manager privileges')
     }
 
-    if (patch.displayName) {
+    if (patch.displayName && patch.displayName !== group.name) {
       // Same case-insensitive collision check as POST /Groups above,
       // scoped to this group's org and excluding itself.
       const org = await prisma.organisation.findFirst({ select: { id: true } })
@@ -837,13 +837,13 @@ function registerGroups(fastify: FastifyInstance): void {
         select: { id: true },
       })
       if (nameTaken) {
-        return reply.status(409).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(409, `Group ${patch.displayName} already exists`))
+        return scimError(409, `Group ${patch.displayName} already exists`)
       }
       try {
         await prisma.userGroup.update({ where: { id }, data: { name: patch.displayName } })
       } catch (err) {
         if ((err as { code?: string }).code === 'P2002') {
-          return reply.status(409).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(409, `Group ${patch.displayName} already exists`))
+          return scimError(409, `Group ${patch.displayName} already exists`)
         }
         throw err
       }
@@ -888,7 +888,45 @@ function registerGroups(fastify: FastifyInstance): void {
       }
     }
 
+    return null
+  }
+
+  // PATCH /Groups/:id — add/remove members, rename
+  fastify.patch('/Groups/:id', { preHandler: [scimAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = request.body as { Operations?: Array<{ op: string; path?: string; value?: unknown }> }
+    const error = await updateGroup(id, applyGroupPatchOps(body.Operations ?? []), request)
+    if (error) return reply.status(Number(error.status)).header('Content-Type', SCIM_CONTENT_TYPE).send(error)
     reply.status(204).send()
+  })
+
+  // PUT /Groups/:id — replace name and members. A request that leaves members
+  // out keeps the current ones, which RFC 7644 §3.5.1 allows.
+  fastify.put('/Groups/:id', { preHandler: [scimAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as { displayName?: unknown; members?: unknown }
+    if (typeof body.displayName !== 'string' || !body.displayName.trim()) {
+      return reply.status(400).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(400, 'displayName is required'))
+    }
+    if (body.members !== undefined && !Array.isArray(body.members)) {
+      return reply.status(400).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(400, 'members must be a list'))
+    }
+    const error = await updateGroup(id, {
+      displayName: body.displayName,
+      addMemberIds: [],
+      removeMemberIds: [],
+      replaceMemberIds: body.members ? memberIds(body.members) : null,
+    }, request)
+    if (error) return reply.status(Number(error.status)).header('Content-Type', SCIM_CONTENT_TYPE).send(error)
+
+    const group = await prisma.userGroup.findUnique({
+      where: { id },
+      select: { ...groupSelect, members: { select: { user: { select: { id: true, email: true } } } } },
+    })
+    if (!group) {
+      return reply.status(404).header('Content-Type', SCIM_CONTENT_TYPE).send(scimError(404, `Group ${id} not found`))
+    }
+    return reply.header('Content-Type', SCIM_CONTENT_TYPE).send(groupToScim(group, group.members.map((m) => m.user)))
   })
 
   // DELETE /Groups/:id

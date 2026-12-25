@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { Upload, Download, CheckCircle2, AlertCircle, ChevronRight, X } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { assetsApi, ApiError } from '@/lib/api'
-import { toCsv } from '@/lib/csv'
+import { parseCsv, toCsv } from '@/lib/csv'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -27,39 +27,6 @@ function downloadBlob(content: string, filename: string) {
   a.download = filename
   a.click()
   URL.revokeObjectURL(url)
-}
-
-function parseCSVRow(line: string): string[] {
-  const fields: string[] = []
-  let i = 0
-  while (i <= line.length) {
-    if (i === line.length) { fields.push(''); break }
-    if (line[i] === '"') {
-      let field = ''; i++
-      while (i < line.length) {
-        if (line[i] === '"' && line[i + 1] === '"') { field += '"'; i += 2 }
-        else if (line[i] === '"') { i++; break }
-        else { field += line[i++] }
-      }
-      fields.push(field)
-      if (line[i] === ',') i++
-    } else {
-      const end = line.indexOf(',', i)
-      if (end === -1) { fields.push(line.slice(i)); break }
-      fields.push(line.slice(i, end)); i = end + 1
-    }
-  }
-  return fields
-}
-
-function parseCSV(text: string): Record<string, string>[] {
-  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().split('\n').filter(Boolean)
-  if (lines.length < 2) return []
-  const headers = parseCSVRow(lines[0]).map((h) => h.trim().toLowerCase())
-  return lines.slice(1).map((line) => {
-    const vals = parseCSVRow(line)
-    return Object.fromEntries(headers.map((h, i) => [h, (vals[i] ?? '').trim()]))
-  })
 }
 
 interface ParsedRow {
@@ -146,7 +113,7 @@ export default function AssignmentImportDialog({
     const reader = new FileReader()
     reader.onload = (e) => {
       const text = e.target?.result as string
-      const parsed = parseCSV(text)
+      const parsed = parseCsv(text)
       if (parsed.length === 0) {
         toast.error('No data rows found. Make sure the file has a header row and at least one data row.')
         return

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { Upload, Download, CheckCircle2, AlertCircle, ChevronRight, X } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { usersApi } from '@/lib/api'
+import { downloadCsv, parseCsv } from '@/lib/csv'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -29,41 +30,6 @@ function downloadTemplate() {
   URL.revokeObjectURL(url)
 }
 
-// ─── CSV parser ───────────────────────────────────────────────────────────────
-
-function parseCSVRow(line: string): string[] {
-  const fields: string[] = []
-  let i = 0
-  while (i <= line.length) {
-    if (i === line.length) { fields.push(''); break }
-    if (line[i] === '"') {
-      let field = ''; i++
-      while (i < line.length) {
-        if (line[i] === '"' && line[i + 1] === '"') { field += '"'; i += 2 }
-        else if (line[i] === '"') { i++; break }
-        else { field += line[i++] }
-      }
-      fields.push(field)
-      if (line[i] === ',') i++
-    } else {
-      const end = line.indexOf(',', i)
-      if (end === -1) { fields.push(line.slice(i)); break }
-      fields.push(line.slice(i, end)); i = end + 1
-    }
-  }
-  return fields
-}
-
-function parseCSV(text: string): Record<string, string>[] {
-  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().split('\n').filter(Boolean)
-  if (lines.length < 2) return []
-  const headers = parseCSVRow(lines[0]).map((h) => h.trim().toLowerCase())
-  return lines.slice(1).map((line) => {
-    const values = parseCSVRow(line)
-    return Object.fromEntries(headers.map((h, idx) => [h, (values[idx] ?? '').trim()]))
-  })
-}
-
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type Step = 'upload' | 'preview' | 'result'
@@ -72,6 +38,7 @@ interface ImportResult {
   created: number
   updated: number
   errors: Array<{ row: number; message: string }>
+  generatedPasswords: Array<{ email: string; password: string }>
 }
 
 interface Props {
@@ -98,7 +65,7 @@ export function UserImportDialog({ open, onClose }: Props) {
   const handleClose = () => { reset(); onClose() }
 
   const processFile = useCallback((text: string) => {
-    const parsed = parseCSV(text)
+    const parsed = parseCsv(text)
     if (parsed.length === 0) {
       setParseErrors(['The file appears to be empty or has no data rows.'])
       return
@@ -166,7 +133,7 @@ export function UserImportDialog({ open, onClose }: Props) {
           <DialogTitle>Import users from CSV</DialogTitle>
           <p className="text-sm text-muted-foreground mt-1">
             Create or update local user accounts in bulk. Existing users (matched by email) will have
-            their display name and role updated. New users get a random password if none is provided.
+            their display name and role updated. New users without a password get a random one, which you can download once after the import.
           </p>
         </DialogHeader>
 
@@ -219,7 +186,7 @@ export function UserImportDialog({ open, onClose }: Props) {
                 </div>
                 <ul className="text-xs text-muted-foreground space-y-0.5">
                   <li><strong>email</strong>, <strong>display_name</strong> — required</li>
-                  <li><strong>password</strong> — optional; a random password is set if omitted</li>
+                  <li><strong>password</strong> — optional; if omitted, a random one is set and shown to you once after the import</li>
                   <li><strong>global_role</strong> — USER or SUPER_ADMIN; if blank, new users get USER and existing users keep their role</li>
                   <li><strong>access_groups</strong> — semicolon-separated group names, e.g. <code className="bg-muted px-1 rounded">Engineering;All Staff</code></li>
                   <li><strong>send_welcome_email</strong> — true/false (default: true for new users)</li>
@@ -314,6 +281,28 @@ export function UserImportDialog({ open, onClose }: Props) {
                   </p>
                 </div>
               </div>
+
+              {result.generatedPasswords.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+                  <p className="text-xs font-medium text-amber-800 flex items-center gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    {result.generatedPasswords.length} new user{result.generatedPasswords.length !== 1 ? 's' : ''} got a random password
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    Download the passwords now to hand them out. They can't be shown again once you close this window.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => downloadCsv('roomer-new-user-passwords.csv', [
+                      ['email', 'password'],
+                      ...result.generatedPasswords.map((p) => [p.email, p.password]),
+                    ])}
+                  >
+                    <Download className="h-3.5 w-3.5 mr-1.5" /> Download passwords
+                  </Button>
+                </div>
+              )}
 
               {result.errors.length > 0 && (
                 <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 space-y-1">

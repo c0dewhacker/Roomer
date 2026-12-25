@@ -3,9 +3,10 @@ import { prisma } from '../lib/prisma.js'
 import { GlobalRole, BookableStatus, bulkUpdateAssetPositionsSchema, NotificationType } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { requireGlobalRole, getManagedFloorIds, getManagedBuildingIds, isFloorManagerForFloor } from '../middleware/requireRole.js'
+import { claimDeadlineFor } from '../lib/queue-config.js'
 import { enqueueNotification, fanOutFloorAvailable, cancelFutureBookingsForAssets, cancelQueueEntriesForAssets } from '../lib/queue.js'
 import { dispatchWebhook } from '../lib/webhook.js'
-import { lockAssetForBooking, lockAssetForQueue, lockUserForBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isOverlapConstraintViolation, assertBookable, assertUnderBookingQuota, isWithinAdvanceBookingWindow } from '../lib/booking.js'
+import { lockAssetForBooking, lockAssetForQueue, lockUserForBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isOverlapConstraintViolation, assertBookable, assertUnderBookingQuota, assertWithinAdvanceWindow } from '../lib/booking.js'
 import { resolveQrCheckInMode } from '../lib/qr.js'
 import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
 import { fullDayWindow, resolveBuildingTimezone, zonedWallClockToUtc } from '../lib/timezone.js'
@@ -13,7 +14,7 @@ import { toZonedTime } from 'date-fns-tz'
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import { checkGroupAccess } from './groups.js'
-import { saveCategoryIcon, deleteFile, openStoredFile } from '../lib/storage.js'
+import { saveCategoryIcon, deleteFile, openStoredFile, isInvalidImageError } from '../lib/storage.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { createCategorySchema, createAssetSchema, updateAssetSchema, addToAllowListSchema, addZoneSchema, bulkImportSchema } from './asset-schemas.js'
 
@@ -252,6 +253,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       const assets = await prisma.asset.findMany({
         include: {
           category: true,
+          floor: { select: { buildingId: true } },
           userAssignments: {
             include: { user: { select: { id: true, displayName: true, email: true } } },
           },
@@ -271,6 +273,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
         where: { floorId: { in: managedFloorIds } },
         include: {
           category: true,
+          floor: { select: { buildingId: true } },
           userAssignments: {
             include: { user: { select: { id: true, displayName: true, email: true } } },
           },
@@ -372,7 +375,11 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
         }, request.log)
         return reply.status(200).send({ data: category })
       } catch (err) {
-        if ((err as { code?: string }).code !== 'P2025') throw err
+        const code = (err as { code?: string }).code
+        if (code === 'P2002') {
+          return reply.status(409).send({ error: { message: 'Category name already exists', code: 'ALREADY_EXISTS' } })
+        }
+        if (code !== 'P2025') throw err
         return reply.status(404).send({ error: { message: 'Category not found', code: 'NOT_FOUND' } })
       }
     },
@@ -399,8 +406,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
         // (the same ordering bug already fixed for floor-plan replacement).
         relPath = await saveCategoryIcon(file, id)
       } catch (err: unknown) {
-        const e = err as { code?: string }
-        if (e.code === 'INVALID_MAGIC') {
+        if (isInvalidImageError(err)) {
           return reply.status(400).send({ error: { message: 'Invalid image file', code: 'INVALID_FILE' } })
         }
         throw err
@@ -1033,13 +1039,9 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       // real CONFIRMED booking exactly like POST /bookings does, so it must
       // pass the same advance-booking cap the queue-claim routes now also
       // enforce at their own commitment point.
-      if (first.user.globalRole !== GlobalRole.SUPER_ADMIN) {
-        const org = await prisma.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
-        if (!isWithinAdvanceBookingWindow(first.wantedStartsAt, org?.maxAdvanceBookingDays)) {
-          return reply.status(400).send({
-            error: { message: `Bookings cannot be made more than ${org?.maxAdvanceBookingDays} days in advance`, code: 'MAX_ADVANCE_EXCEEDED' },
-          })
-        }
+      const window = await assertWithinAdvanceWindow(prisma, first.user, { startsAt: first.wantedStartsAt, endsAt: first.wantedEndsAt })
+      if (!window.ok) {
+        return reply.status(window.status).send({ error: { message: window.message, code: window.code } })
       }
 
       const quota = await assertUnderBookingQuota(prisma, first.userId, first.user.globalRole === GlobalRole.SUPER_ADMIN)
@@ -1143,7 +1145,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       })
       if (!current) return null
 
-      const claimDeadline = new Date(Date.now() + windowHours * 3600 * 1000)
+      const claimDeadline = claimDeadlineFor(current, windowHours)
       await tx.queueEntry.update({
         where: { id: current.id },
         data: { status: 'PROMOTED', claimDeadline, claimToken: randomUUID() },
@@ -1660,6 +1662,10 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       } catch (err) {
         if ((err as { code?: string }).code === 'P2025') {
           return reply.status(404).send({ error: { message: 'Asset not found', code: 'NOT_FOUND' } })
+        }
+        // assetTag is the only unique constraint on Asset, as for POST / above.
+        if ((err as { code?: string }).code === 'P2002') {
+          return reply.status(409).send({ error: { message: 'Asset tag already in use', code: 'ALREADY_EXISTS' } })
         }
         fastify.log.error(err, 'Failed to update asset')
         return reply.status(500).send({ error: { message: 'Internal server error', code: 'INTERNAL_ERROR' } })

@@ -120,12 +120,8 @@ export function zonedWallClockToUtc(year: number, month1to12: number, day: numbe
 /**
  * True when [startsAt, endsAt) falls within [hoursStart, hoursEnd) local
  * clock time in `timeZone`. A booking spanning two or more *full* local
- * calendar days (e.g. Monday 9am to Wednesday 5pm) is deliberately exempt —
- * enforcing an hours-of-day window against a genuine multi-day booking would
- * require every full day in between to also fit a same-day window
- * (impossible unless the window is 00:00–24:00), and a multi-day desk
- * booking is a different use case than the single-session in-office
- * bookings working hours are meant to bound.
+ * calendar days (e.g. Monday 9am to Wednesday 5pm) holds the desk overnight, so
+ * only its first arrival and last departure have to fall within the hours.
  *
  * A booking that merely tips a few minutes past local midnight (e.g.
  * 8am–11:05pm the same evening) is NOT a multi-day booking in that sense —
@@ -144,14 +140,17 @@ export function isWithinWorkingHours(startsAt: Date, endsAt: Date, timeZone: str
 
   const localMidnightUtcMs = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
   const dayDiff = Math.round((localMidnightUtcMs(localEnd) - localMidnightUtcMs(localStart)) / (24 * 60 * 60 * 1000))
-  if (dayDiff >= 2) return true
-
   const [startH, startM] = hoursStart.split(':').map(Number)
   const [endH, endM] = hoursEnd.split(':').map(Number)
   const windowStartMinutes = startH * 60 + startM
   const windowEndMinutes = endH * 60 + endM
 
   const bookingStartMinutes = localStart.getHours() * 60 + localStart.getMinutes()
+  if (dayDiff >= 2) {
+    const lastEndMinutes = localEnd.getHours() * 60 + localEnd.getMinutes()
+    return bookingStartMinutes >= windowStartMinutes && bookingStartMinutes < windowEndMinutes
+      && lastEndMinutes > windowStartMinutes && lastEndMinutes <= windowEndMinutes
+  }
   // dayDiff is 0 (same day) or 1 (tips into the next calendar day) here —
   // in the latter case, extend past 24:00 rather than wrapping back to a
   // small number, so e.g. 00:05 the next day compares as 24:05, correctly

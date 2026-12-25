@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/badge'
 import type { AssetWithStatus } from '@/types'
 import { ApiError, settingsApi } from '@/lib/api'
 import { formatAssetLabel } from '@/lib/utils'
+import { canManageFloor } from '@/lib/permissions'
 
 const STATUS_LEGEND: Array<{ label: string; colour: string; status: string }> = [
   { label: 'Available', colour: 'bg-green-500', status: 'available' },
@@ -74,18 +75,7 @@ export default function FloorPage() {
   // button and, on clicking it, hit an avoidable 409 ALREADY_MANAGER.
   const { user } = useAuthStore()
   const isSuperAdmin = user?.globalRole === 'SUPER_ADMIN'
-  const isAlreadyManagerHere = !isSuperAdmin && (
-    (user?.resourceRoles ?? []).some((r) =>
-      (r.scopeType === 'FLOOR' && r.floorId === floorId && r.role === 'FLOOR_MANAGER') ||
-      (r.scopeType === 'BUILDING' && r.buildingId === floor?.buildingId && r.role === 'BUILDING_ADMIN')
-    ) ||
-    (user?.groupMemberships ?? []).some((m) =>
-      (m.group.groupResourceRoles ?? []).some((r) =>
-        (r.scopeType === 'FLOOR' && r.floorId === floorId && r.role === 'FLOOR_MANAGER') ||
-        (r.scopeType === 'BUILDING' && r.buildingId === floor?.buildingId && r.role === 'BUILDING_ADMIN')
-      )
-    )
-  )
+  const isAlreadyManagerHere = !isSuperAdmin && canManageFloor(user, floorId, floor?.buildingId)
   const { data: myManagerRequests } = useMyManagerRequests()
   const pendingManagerRequest = myManagerRequests?.find((r) => r.floorId === floorId && r.status === 'PENDING')
   const createManagerRequest = useCreateManagerRequest()
@@ -224,7 +214,7 @@ export default function FloorPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="border-b bg-background px-6 py-3 flex items-center justify-between gap-4 shrink-0">
+      <div className="border-b bg-background px-4 py-3 sm:px-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
         <div className="flex items-center gap-2 text-sm">
           {floor?.building && (
             <>
@@ -270,116 +260,108 @@ export default function FloorPage() {
           </Button>
         </div>
 
-        {/* Legend + Who's in */}
-        <div className="hidden md:flex items-center gap-3">
-          {STATUS_LEGEND.map(({ label, colour }) => (
-            <div key={label} className="flex items-center gap-1.5">
-              <span className={`inline-block h-3 w-3 rounded-sm ${colour}`} />
-              <span className="text-xs text-muted-foreground">{label}</span>
-            </div>
-          ))}
-          <div className="ml-2 border-l pl-3 flex items-center gap-1">
-            {availableAmenities.length > 0 && (
-              <Popover>
+        {/* Filter, who's in, notifications, access */}
+        <div className="flex flex-wrap items-center gap-1">
+          {availableAmenities.length > 0 && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant={selectedAmenities.size > 0 ? 'secondary' : 'ghost'} size="sm" className="h-7 gap-1.5 text-xs">
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Amenities
+                  {selectedAmenities.size > 0 && (
+                    <Badge variant="secondary" className="ml-0.5 h-4 rounded-full px-1.5 text-xs">{selectedAmenities.size}</Badge>
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-56 p-2">
+                <div className="flex items-center justify-between px-1 pb-1.5">
+                  <span className="text-xs font-medium">Filter by amenity</span>
+                  {selectedAmenities.size > 0 && (
+                    <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setSelectedAmenities(new Set())}>Clear</button>
+                  )}
+                </div>
+                <div className="max-h-64 overflow-y-auto">
+                  {availableAmenities.map((a) => (
+                    <label key={a} className="flex items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent cursor-pointer">
+                      <input type="checkbox" checked={selectedAmenities.has(a)} onChange={() => toggleAmenity(a)} className="h-3.5 w-3.5" />
+                      <span className="capitalize">{a}</span>
+                    </label>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          )}
+          <Button
+            variant={showWhoIsIn ? 'secondary' : 'ghost'}
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            onClick={() => setShowWhoIsIn((v) => !v)}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Who's in
+            {whoIsIn.length > 0 && (
+              <Badge variant="secondary" className="ml-0.5 h-4 rounded-full px-1.5 text-xs">
+                {whoIsIn.length}
+              </Badge>
+            )}
+          </Button>
+          <Button
+            variant={existingSubscription ? 'secondary' : 'ghost'}
+            size="icon"
+            className="h-7 w-7"
+            title={existingSubscription ? 'Edit floor notifications' : 'Subscribe to floor notifications'}
+            onClick={() => setShowSubscribeDialog(true)}
+          >
+            {existingSubscription
+              ? <BellRing className="h-3.5 w-3.5 text-primary" />
+              : <Bell className="h-3.5 w-3.5" />
+            }
+          </Button>
+          {!isAlreadyManagerHere && (
+            pendingManagerRequest ? (
+              <Badge variant="outline" className="h-7 gap-1 rounded-md px-2 text-xs font-normal">
+                <ShieldPlus className="h-3.5 w-3.5" />
+                Access requested
+              </Badge>
+            ) : (
+              <Popover open={showRequestAccess} onOpenChange={setShowRequestAccess}>
                 <PopoverTrigger asChild>
-                  <Button variant={selectedAmenities.size > 0 ? 'secondary' : 'ghost'} size="sm" className="h-7 gap-1.5 text-xs">
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    Amenities
-                    {selectedAmenities.size > 0 && (
-                      <Badge variant="secondary" className="ml-0.5 h-4 rounded-full px-1.5 text-xs">{selectedAmenities.size}</Badge>
-                    )}
+                  <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs">
+                    <ShieldPlus className="h-3.5 w-3.5" />
+                    Request manager access
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" className="w-56 p-2">
-                  <div className="flex items-center justify-between px-1 pb-1.5">
-                    <span className="text-xs font-medium">Filter by amenity</span>
-                    {selectedAmenities.size > 0 && (
-                      <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setSelectedAmenities(new Set())}>Clear</button>
-                    )}
+                <PopoverContent align="end" className="w-72 space-y-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">Request floor manager access</p>
+                    <p className="text-xs text-muted-foreground">
+                      A Super Admin or this building's admin will review your request.
+                    </p>
                   </div>
-                  <div className="max-h-64 overflow-y-auto">
-                    {availableAmenities.map((a) => (
-                      <label key={a} className="flex items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent cursor-pointer">
-                        <input type="checkbox" checked={selectedAmenities.has(a)} onChange={() => toggleAmenity(a)} className="h-3.5 w-3.5" />
-                        <span className="capitalize">{a}</span>
-                      </label>
-                    ))}
-                  </div>
+                  <Textarea
+                    placeholder="Optional note — why do you need access?"
+                    value={requestNote}
+                    onChange={(e) => setRequestNote(e.target.value)}
+                    className="resize-none text-sm"
+                    rows={3}
+                  />
+                  <Button
+                    size="sm"
+                    className="w-full"
+                    disabled={createManagerRequest.isPending}
+                    onClick={() => {
+                      createManagerRequest.mutate(
+                        { floorId: floorId!, note: requestNote.trim() || undefined },
+                        { onSuccess: () => { setShowRequestAccess(false); setRequestNote('') } },
+                      )
+                    }}
+                  >
+                    {createManagerRequest.isPending ? 'Sending…' : 'Send Request'}
+                  </Button>
                 </PopoverContent>
               </Popover>
-            )}
-            <Button
-              variant={showWhoIsIn ? 'secondary' : 'ghost'}
-              size="sm"
-              className="h-7 gap-1.5 text-xs"
-              onClick={() => setShowWhoIsIn((v) => !v)}
-            >
-              <Users className="h-3.5 w-3.5" />
-              Who's in
-              {whoIsIn.length > 0 && (
-                <Badge variant="secondary" className="ml-0.5 h-4 rounded-full px-1.5 text-xs">
-                  {whoIsIn.length}
-                </Badge>
-              )}
-            </Button>
-            <Button
-              variant={existingSubscription ? 'secondary' : 'ghost'}
-              size="icon"
-              className="h-7 w-7"
-              title={existingSubscription ? 'Edit floor notifications' : 'Subscribe to floor notifications'}
-              onClick={() => setShowSubscribeDialog(true)}
-            >
-              {existingSubscription
-                ? <BellRing className="h-3.5 w-3.5 text-primary" />
-                : <Bell className="h-3.5 w-3.5" />
-              }
-            </Button>
-            {!isAlreadyManagerHere && (
-              pendingManagerRequest ? (
-                <Badge variant="outline" className="h-7 gap-1 rounded-md px-2 text-xs font-normal">
-                  <ShieldPlus className="h-3.5 w-3.5" />
-                  Access requested
-                </Badge>
-              ) : (
-                <Popover open={showRequestAccess} onOpenChange={setShowRequestAccess}>
-                  <PopoverTrigger asChild>
-                    <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs">
-                      <ShieldPlus className="h-3.5 w-3.5" />
-                      Request manager access
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-72 space-y-3">
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium">Request floor manager access</p>
-                      <p className="text-xs text-muted-foreground">
-                        A Super Admin or this building's admin will review your request.
-                      </p>
-                    </div>
-                    <Textarea
-                      placeholder="Optional note — why do you need access?"
-                      value={requestNote}
-                      onChange={(e) => setRequestNote(e.target.value)}
-                      className="resize-none text-sm"
-                      rows={3}
-                    />
-                    <Button
-                      size="sm"
-                      className="w-full"
-                      disabled={createManagerRequest.isPending}
-                      onClick={() => {
-                        createManagerRequest.mutate(
-                          { floorId: floorId!, note: requestNote.trim() || undefined },
-                          { onSuccess: () => { setShowRequestAccess(false); setRequestNote('') } },
-                        )
-                      }}
-                    >
-                      {createManagerRequest.isPending ? 'Sending…' : 'Send Request'}
-                    </Button>
-                  </PopoverContent>
-                </Popover>
-              )
-            )}
-          </div>
+            )
+          )}
         </div>
       </div>
 
@@ -429,13 +411,26 @@ export default function FloorPage() {
         </div>
       )}
 
-      <div className="flex gap-2 border-b px-4 py-2" role="group" aria-label="Desk view">
-        <Button variant={deskView === 'map' ? 'default' : 'outline'} aria-pressed={deskView === 'map'} onClick={() => setDeskView('map')}>Floor plan</Button>
-        <Button variant={deskView === 'list' ? 'default' : 'outline'} aria-pressed={deskView === 'list'} onClick={() => setDeskView('list')}>Desk list</Button>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2">
+        <div className="flex gap-2" role="group" aria-label="Desk view">
+          <Button variant={deskView === 'map' ? 'default' : 'outline'} aria-pressed={deskView === 'map'} onClick={() => setDeskView('map')}>Floor plan</Button>
+          <Button variant={deskView === 'list' ? 'default' : 'outline'} aria-pressed={deskView === 'list'} onClick={() => setDeskView('list')}>Desk list</Button>
+        </div>
+        {/* The desk list spells out each status, so the colours only matter on the plan. */}
+        {deskView === 'map' && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 sm:ml-auto">
+            {STATUS_LEGEND.map(({ label, colour }) => (
+              <div key={label} className="flex items-center gap-1.5">
+                <span className={`inline-block h-3 w-3 rounded-sm ${colour}`} />
+                <span className="text-xs text-muted-foreground">{label}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       {desksError && <QueryError message="Could not load desk availability." retry={() => void refetchDesks()} />}
       {/* Canvas area + Who's in panel */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="min-w-0 flex-1 overflow-auto">
           {desksError ? null : isLoading || desksLoading ? (
             <div className="flex h-full items-center justify-center">
@@ -456,7 +451,7 @@ export default function FloorPage() {
 
         {/* Who's in sidebar */}
         {showWhoIsIn && (
-          <div className="w-64 shrink-0 border-l bg-background overflow-y-auto">
+          <div className="absolute inset-0 z-10 bg-background overflow-y-auto sm:static sm:w-64 sm:shrink-0 sm:border-l">
             <div className="px-4 py-3 border-b">
               <p className="text-sm font-semibold">Who's in</p>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -507,6 +502,7 @@ export default function FloorPage() {
         desk={selectedDesk}
         date={selectedDate}
         floorId={floorId}
+        buildingId={floor?.buildingId}
         floorZones={floor?.zones?.map((z) => ({ id: z.id, name: z.name, colour: z.colour })) ?? []}
         onClose={() => setSelectedDeskId(null)}
         onBookingCreated={handleBookingCreated}

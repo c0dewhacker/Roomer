@@ -14,6 +14,7 @@ import { NoShowOverrideControl, ApprovalOverrideControl } from '@/components/adm
 import { QrCheckInModeControl } from '@/components/admin/QrCheckInModeControl'
 import type { QrCheckInMode } from '@/types'
 import { toast } from 'sonner'
+import { parseCsv } from '@/lib/csv'
 import { FloorPlanCanvas } from '@/components/floor-plan/FloorPlanCanvas'
 import { Button } from '@/components/ui/button'
 import { AccessSummaryDialog } from '@/components/rbac/AccessInspector'
@@ -498,39 +499,30 @@ type ImportRow = {
   amenities?: string[]; serialNumber?: string; assetTag?: string; notes?: string; zoneName?: string
 }
 
-function parseCsv(text: string): { rows: ImportRow[]; parseErrors: string[] } {
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-  if (lines.length < 2) return { rows: [], parseErrors: ['CSV must have a header row and at least one data row'] }
+function parseImportRows(text: string): { rows: ImportRow[]; parseErrors: string[] } {
+  const records = parseCsv(text)
+  if (records.length === 0) return { rows: [], parseErrors: ['CSV must have a header row and at least one data row'] }
 
-  const header = lines[0].toLowerCase().split(',').map((h) => h.trim())
-  const required = ['name', 'category']
-  const missing = required.filter((r) => !header.includes(r))
+  const missing = ['name', 'category'].filter((col) => !(col in records[0]))
   if (missing.length) return { rows: [], parseErrors: [`Missing required columns: ${missing.join(', ')}`] }
 
-  const idx = (col: string) => header.indexOf(col)
   const rows: ImportRow[] = []
   const parseErrors: string[] = []
-
-  for (let i = 1; i < lines.length; i++) {
-    const cells = lines[i].split(',').map((c) => c.trim())
-    const name = cells[idx('name')]
-    if (!name) { parseErrors.push(`Row ${i + 1}: missing name`); continue }
-    const categoryName = cells[idx('category')]
-    if (!categoryName) { parseErrors.push(`Row ${i + 1}: missing category`); continue }
-
-    const amenitiesRaw = idx('amenities') >= 0 ? cells[idx('amenities')] : ''
+  records.forEach((r, i) => {
+    if (!r.name) { parseErrors.push(`Row ${i + 2}: missing name`); return }
+    if (!r.category) { parseErrors.push(`Row ${i + 2}: missing category`); return }
     rows.push({
-      name,
-      categoryName,
-      bookingStatus: idx('bookingstatus') >= 0 ? cells[idx('bookingstatus')] || undefined : undefined,
-      bookingLabel: idx('bookinglabel') >= 0 ? cells[idx('bookinglabel')] || undefined : undefined,
-      amenities: amenitiesRaw ? amenitiesRaw.split(';').map((a) => a.trim()).filter(Boolean) : [],
-      serialNumber: idx('serialnumber') >= 0 ? cells[idx('serialnumber')] || undefined : undefined,
-      assetTag: idx('assettag') >= 0 ? cells[idx('assettag')] || undefined : undefined,
-      notes: idx('notes') >= 0 ? cells[idx('notes')] || undefined : undefined,
-      zoneName: idx('zonename') >= 0 ? cells[idx('zonename')] || undefined : undefined,
+      name: r.name,
+      categoryName: r.category,
+      bookingStatus: r.bookingstatus || undefined,
+      bookingLabel: r.bookinglabel || undefined,
+      amenities: (r.amenities ?? '').split(';').map((a) => a.trim()).filter(Boolean),
+      serialNumber: r.serialnumber || undefined,
+      assetTag: r.assettag || undefined,
+      notes: r.notes || undefined,
+      zoneName: r.zonename || undefined,
     })
-  }
+  })
 
   return { rows, parseErrors }
 }
@@ -561,7 +553,7 @@ function BulkImportDialog({
     const reader = new FileReader()
     reader.onload = (e) => {
       const text = e.target?.result as string
-      const { rows: parsed, parseErrors: errs } = parseCsv(text)
+      const { rows: parsed, parseErrors: errs } = parseImportRows(text)
       setRows(parsed)
       setParseErrors(errs)
     }

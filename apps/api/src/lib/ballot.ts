@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js'
 import { NotificationType } from '@roomer/shared'
-import { lockAssetForBooking, hasBlockingOverlap, isOverlapConstraintViolation } from './booking.js'
+import { checkZoneGroupOverlap, lockAssetForBooking, lockUserForBookingQuota, hasBlockingOverlap, isOverlapConstraintViolation } from './booking.js'
 import { resolveBuildingTimezone, zonedWallClockToUtc, localDateStr } from './timezone.js'
 import { checkGroupAccess } from '../routes/groups.js'
 import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable, getBoss, drainNotificationOutbox } from './queue.js'
@@ -9,7 +9,7 @@ import { recordAuditLog } from './audit.js'
 import { getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
 import { acceptsBuilding, buildingRank, policyForRun, snapshotBallotPolicy } from './ballot-policy.js'
 import type { BallotPolicy } from './ballot-policy.js'
-import type { Booking } from '@prisma/client'
+import type { Booking, Prisma } from '@prisma/client'
 import { maximizeBallotPlacements } from './ballot-matching.js'
 import { Client } from 'pg'
 import { env } from '../env.js'
@@ -46,6 +46,22 @@ async function ballotAdminIds(
   return ids
 }
 
+interface BallotAsset {
+  id: string
+  floorId: string
+  buildingId: string
+  zoneGroupId: string | null
+}
+
+/**
+ * Whether this person could use the asset for the slot: they can get into the
+ * building and floor, and hold no overlapping booking in the same zone group.
+ */
+async function canTakeAsset(userId: string, asset: BallotAsset, slot: { startsAt: Date; endsAt: Date }): Promise<boolean> {
+  if (!(await checkGroupAccess(userId, asset.buildingId, asset.floorId))) return false
+  return !asset.zoneGroupId || !(await checkZoneGroupOverlap(prisma, userId, asset.id, slot.startsAt, slot.endsAt))
+}
+
 /**
  * The asset pool a Ballot draws from: every bookable, currently-open asset
  * on any of its scoped floors, plus every floor of any of its scoped
@@ -61,7 +77,7 @@ export async function resolveBallotAssetPool(ballot: {
   floorIds: string[]
   scopeAllBuildings: boolean
   assetCategoryIds: string[]
-}): Promise<Array<{ id: string; floorId: string; buildingId: string }>> {
+}): Promise<BallotAsset[]> {
   if (!ballot.scopeAllBuildings && ballot.buildingIds.length === 0 && ballot.floorIds.length === 0) return []
 
   const assets = await prisma.asset.findMany({
@@ -83,12 +99,12 @@ export async function resolveBallotAssetPool(ballot: {
         },
       }),
     },
-    select: { id: true, floorId: true, floor: { select: { buildingId: true } } },
+    select: { id: true, floorId: true, floor: { select: { buildingId: true } }, primaryZone: { select: { zoneGroupId: true } } },
   })
 
   return assets
     .filter((a): a is typeof a & { floorId: string } => !!a.floorId)
-    .map((a) => ({ id: a.id, floorId: a.floorId!, buildingId: a.floor!.buildingId }))
+    .map((a) => ({ id: a.id, floorId: a.floorId!, buildingId: a.floor!.buildingId, zoneGroupId: a.primaryZone?.zoneGroupId ?? null }))
 }
 
 /** Fisher-Yates shuffle — not cryptographically secure, which a fairness lottery doesn't need. */
@@ -203,32 +219,35 @@ export async function resolveSlotInstants(
  * double-book. Bypasses the approval workflow (#74), booking quota, and
  * working-hours enforcement entirely: the draw itself is the decision, not
  * a request subject to further gating (see #159's confirmed design).
- * Returns the created booking id, or null if the asset turned out to
- * already be taken (a real race against ordinary booking activity — the
- * caller should try the next asset in the pool for this user).
+ * Returns the created booking id, 'ASSET_TAKEN' if the asset turned out to
+ * already be taken (a real race against ordinary booking activity), or
+ * 'USER_CONFLICT' if this person has since booked in the same zone group and
+ * the asset is still free for somebody else.
  */
 async function tryAssign(
   userId: string,
-  asset: { id: string; floorId: string; buildingId: string },
+  asset: BallotAsset,
   run: { slotStartsAt: Date; slotEndsAt: Date },
   ballot: { slotStartTime: string; slotEndTime: string; winnerResponse: 'IMMEDIATE' | 'OFFER' },
-): Promise<{ bookingId: string; startsAt: Date; endsAt: Date } | null> {
+): Promise<{ bookingId: string; startsAt: Date; endsAt: Date } | 'ASSET_TAKEN' | 'USER_CONFLICT'> {
   const { startsAt, endsAt } = await resolveSlotInstants(run, ballot, asset.buildingId)
 
   try {
     const booking = await prisma.$transaction(async (tx) => {
       await lockAssetForBooking(tx, asset.id)
-      if (await hasBlockingOverlap(tx, asset.id, startsAt, endsAt)) return null
+      if (await hasBlockingOverlap(tx, asset.id, startsAt, endsAt)) return 'ASSET_TAKEN' as const
+      await lockUserForBookingQuota(tx, userId)
+      if (await checkZoneGroupOverlap(tx, userId, asset.id, startsAt, endsAt)) return 'USER_CONFLICT' as const
       return tx.booking.create({
         data: { userId, assetId: asset.id, startsAt, endsAt, status: ballot.winnerResponse === 'OFFER' ? 'BALLOT_OFFERED' : 'CONFIRMED' },
       })
     })
-    if (!booking) return null
+    if (typeof booking === 'string') return booking
     return { bookingId: booking.id, startsAt, endsAt }
   } catch (err) {
     // Database-level backstop (booking_no_overlap) — same as any other
     // booking-creating path, treat as "this asset just became unavailable".
-    if (isOverlapConstraintViolation(err)) return null
+    if (isOverlapConstraintViolation(err)) return 'ASSET_TAKEN'
     throw err
   }
 }
@@ -250,6 +269,12 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
   const lock = await lockClient.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1, hashtext($2)) AS locked', [4250, runId])
   hasLock = lock.rows[0]?.locked ?? false
   if (!hasLock) return
+  // Someone blocked since entering can't use a place. Resolved here rather than
+  // skipped, because a run is redrawn for as long as it has ENTERED entries.
+  await prisma.ballotEntry.updateMany({
+    where: { runId, status: 'ENTERED', user: { accountStatus: { not: 'ACTIVE' } }, run: { status: { in: ['OPEN', 'DRAWN'] } } },
+    data: { status: 'REVOKED' },
+  })
   const run = await prisma.ballotRun.findUnique({
     where: { id: runId },
     include: { ballot: true, entries: { where: { status: 'ENTERED' } } },
@@ -272,8 +297,10 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
   // advanced would permanently discard an asset the moment any entrant
   // skipped it for lacking access, denying it to every later entrant even
   // though it was never actually assigned to anyone.
+  const slotByBuilding = new Map<string, { startsAt: Date; endsAt: Date }>()
   const availableAssets = shuffle((await Promise.all(pool.map(async (asset) => {
     const slot = await resolveSlotInstants(run, policy, asset.buildingId)
+    slotByBuilding.set(asset.buildingId, slot)
     if (slot.endsAt <= new Date()) return null
     if (policy.winnerResponse === 'OFFER' && slot.startsAt <= new Date()) return null
     const blocked = await prisma.booking.findFirst({
@@ -342,7 +369,7 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
     const eligible: typeof availableAssets = []
     for (const asset of availableAssets) {
       if (!acceptsBuilding(entry, asset.buildingId)) continue
-      if (!(await checkGroupAccess(entry.userId, asset.buildingId, asset.floorId))) continue
+      if (!(await canTakeAsset(entry.userId, asset, slotByBuilding.get(asset.buildingId)!))) continue
       eligible.push(asset)
     }
     candidates.push(eligible.sort((a, b) => buildingRank(entry, a.buildingId) - buildingRank(entry, b.buildingId)))
@@ -367,7 +394,8 @@ export async function runDrawForRun(runId: string, actorId: string | null = null
     for (const candidate of orderedAssets) {
       if (!availableAssets.some((asset) => asset.id === candidate.id)) continue
       const result = await tryAssign(entry.userId, candidate, run, policy)
-      if (result) {
+      if (result === 'USER_CONFLICT') continue
+      if (result !== 'ASSET_TAKEN') {
         // Guarded on status: 'ENTERED', not a bare update-by-id — a user can
         // withdraw (DELETE /runs/:runId/enter) while this draw is mid-flight
         // (checkGroupAccess + tryAssign above are both real await points),
@@ -478,6 +506,8 @@ async function assignReleasedPlace(
       startsAt: { lt: source.booking.endsAt }, endsAt: { gt: source.booking.startsAt },
     }, select: { id: true } })
     if (conflict) return null
+    await lockUserForBookingQuota(tx, candidate.userId)
+    if (await checkZoneGroupOverlap(tx, candidate.userId, assetId, source.booking.startsAt, source.booking.endsAt)) return null
     const booking = await tx.booking.create({ data: {
       userId: candidate.userId, assetId,
       startsAt: source.booking.startsAt, endsAt: source.booking.endsAt,
@@ -511,7 +541,7 @@ async function fillAutomaticRelease(sourceEntryId: string, actorId: string | nul
   const asset = source.asset
   if (!source.run.waitlistClosedAt && asset?.floorId && asset.floor && source.booking.endsAt > new Date() && (policy.winnerResponse !== 'OFFER' || source.booking.startsAt > new Date())) {
     const waitlisted = await prisma.ballotEntry.findMany({
-      where: { runId: source.runId, status: 'WAITLISTED' },
+      where: { runId: source.runId, status: 'WAITLISTED', user: { accountStatus: 'ACTIVE' } },
       orderBy: [{ waitlistPosition: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     })
     for (const candidate of waitlisted) {
@@ -676,9 +706,12 @@ export async function promoteWaitlistedEntry(entryId: string, actorId: string, o
   | { ok: false; status: number; code: string; message: string }
 > {
   const entry = await prisma.ballotEntry.findUnique({
-    where: { id: entryId }, include: { run: { include: { ballot: true } } },
+    where: { id: entryId }, include: { run: { include: { ballot: true } }, user: { select: { accountStatus: true } } },
   })
   if (!entry) return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Entry not found' }
+  if (entry.user.accountStatus !== 'ACTIVE') {
+    return { ok: false, status: 409, code: 'USER_BLOCKED', message: 'This person\'s account is blocked' }
+  }
   if (entry.status !== 'WAITLISTED' || entry.run.status !== 'DRAWN' || entry.run.waitlistClosedAt) {
     return { ok: false, status: 409, code: 'NOT_WAITLISTED', message: 'Entry is not on a drawn waitlist' }
   }
@@ -688,16 +721,17 @@ export async function promoteWaitlistedEntry(entryId: string, actorId: string, o
 
   const policy = policyForRun(entry.run)
   const earlierEntries = await prisma.ballotEntry.findMany({
-    where: { runId: entry.runId, status: 'WAITLISTED', waitlistPosition: { lt: entry.waitlistPosition ?? 0 } },
+    where: { runId: entry.runId, status: 'WAITLISTED', waitlistPosition: { lt: entry.waitlistPosition ?? 0 }, user: { accountStatus: 'ACTIVE' } },
   })
-  const earlierCanUse = async (asset: { buildingId: string; floorId: string }): Promise<boolean> => {
+  const earlierCanUse = async (asset: BallotAsset): Promise<boolean> => {
+    const slot = await resolveSlotInstants(entry.run, policy, asset.buildingId)
     for (const earlier of earlierEntries) {
-      if (acceptsBuilding(earlier, asset.buildingId) && await checkGroupAccess(earlier.userId, asset.buildingId, asset.floorId)) return true
+      if (acceptsBuilding(earlier, asset.buildingId) && await canTakeAsset(earlier.userId, asset, slot)) return true
     }
     return false
   }
   let orderBlocked = false
-  const orderAllows = async (asset: { buildingId: string; floorId: string }): Promise<boolean> => {
+  const orderAllows = async (asset: BallotAsset): Promise<boolean> => {
     if (!(await earlierCanUse(asset))) return true
     if (!policy.allowOutOfOrderPromotion || !overrideReason?.trim()) {
       orderBlocked = true
@@ -752,7 +786,7 @@ export async function promoteWaitlistedEntry(entryId: string, actorId: string, o
     if (slot.endsAt <= new Date() || (policy.winnerResponse === 'OFFER' && slot.startsAt <= new Date())) continue
     if (!(await orderAllows(asset))) continue
     const result = await tryAssign(entry.userId, asset, entry.run, policy)
-    if (!result) continue
+    if (typeof result === 'string') continue
     const claimed = await prisma.ballotEntry.updateMany({
       where: { id: entry.id, status: 'WAITLISTED' },
       data: {
@@ -883,20 +917,38 @@ export async function handleBallotLifecycle(): Promise<void> {
 }
 
 /**
- * Computes the next scheduled draw date (UTC midnight, calendar-only — see
- * BallotRun.slotStartsAt's convention) for a recurring ballot, strictly
- * after `after`. Interpreted in the org's default timezone (see #72) —
- * a ballot can span multiple buildings with different timezones, so there
- * is no single "the" building to anchor the schedule itself to; only each
- * winner's actual booking instant is building-timezone-specific.
+ * The timezone a ballot's schedule runs in: that of its buildings when they all
+ * share one, otherwise the organisation's default.
  */
-function computeNextRunDate(
+async function resolveBallotTimezone(tx: Prisma.TransactionClient, ballot: { buildingIds: string[]; floorIds: string[]; scopeAllBuildings: boolean }): Promise<string> {
+  const [buildings, orgTimezone] = await Promise.all([
+    tx.building.findMany({
+      where: ballot.scopeAllBuildings ? {} : { OR: [{ id: { in: ballot.buildingIds } }, { floors: { some: { id: { in: ballot.floorIds } } } }] },
+      select: { timezone: true },
+    }),
+    resolveBuildingTimezone(tx, null),
+  ])
+  const zones = new Set(buildings.map((building) => building.timezone ?? orgTimezone))
+  return zones.size === 1 ? [...zones][0] : orgTimezone
+}
+
+/** The calendar date `instant` falls on in `timeZone`, in the date-only (UTC midnight) form of BallotRun.slotStartsAt. */
+function calendarDate(instant: Date, timeZone: string): Date {
+  return new Date(`${localDateStr(instant, timeZone)}T00:00:00.000Z`)
+}
+
+/**
+ * Computes the next scheduled draw date for a recurring ballot, strictly after
+ * the date `today`. Both are date-only values, not instants: the draw itself
+ * happens at the start of that day in the ballot's timezone.
+ */
+export function computeNextRunDate(
   frequency: 'WEEKLY' | 'MONTHLY',
   dayOfWeek: number | null,
   dayOfMonth: number | null,
-  after: Date,
+  today: Date,
 ): Date {
-  const cursor = new Date(Date.UTC(after.getUTCFullYear(), after.getUTCMonth(), after.getUTCDate()))
+  const cursor = new Date(today)
   cursor.setUTCDate(cursor.getUTCDate() + 1)
   if (frequency === 'WEEKLY') {
     while (cursor.getUTCDay() !== dayOfWeek) cursor.setUTCDate(cursor.getUTCDate() + 1)
@@ -905,7 +957,8 @@ function computeNextRunDate(
   // MONTHLY — dayOfMonth is capped at 28 (see createBallotSchema) so it
   // always exists in every month, no clamping needed.
   if (cursor.getUTCDate() > (dayOfMonth ?? 1)) {
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1)
+    // Day 1 first: moving 31 January on by a month would land in March.
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1, 1)
   }
   cursor.setUTCDate(dayOfMonth ?? 1)
   return cursor
@@ -956,6 +1009,7 @@ export async function ensureNextBallotRun(ballotId: string, options: { force?: b
     const rules = snapshotBallotPolicy(ballot, orgWeighting)
 
     const now = new Date()
+    const timeZone = await resolveBallotTimezone(tx, ballot)
 
     if (ballot.frequency === 'ONCE') {
       const existing = await tx.ballotRun.findFirst({ where: { ballotId } })
@@ -963,8 +1017,7 @@ export async function ensureNextBallotRun(ballotId: string, options: { force?: b
       // ONCE ballots draw as soon as their registration window elapses from
       // creation — no weekday/day-of-month schedule involved.
       const registrationClosesAt = new Date(now.getTime() + ballot.registrationWindowHours * 60 * 60 * 1000)
-      const drawDateOnly = new Date(Date.UTC(registrationClosesAt.getUTCFullYear(), registrationClosesAt.getUTCMonth(), registrationClosesAt.getUTCDate()))
-      const { slotStartsAt, slotEndsAt } = computeSlotDates(ballot, drawDateOnly)
+      const { slotStartsAt, slotEndsAt } = computeSlotDates(ballot, calendarDate(registrationClosesAt, timeZone))
       const run = await tx.ballotRun.create({
         data: {
           ballotId,
@@ -985,14 +1038,20 @@ export async function ensureNextBallotRun(ballotId: string, options: { force?: b
       return true
     }
 
-    const nextDrawDate = computeNextRunDate(ballot.frequency, ballot.dayOfWeek, ballot.dayOfMonth, now)
-    const registrationOpensAt = new Date(nextDrawDate.getTime() - ballot.registrationWindowHours * 60 * 60 * 1000)
+    const nextDrawDate = computeNextRunDate(ballot.frequency, ballot.dayOfWeek, ballot.dayOfMonth, calendarDate(now, timeZone))
+    const { year, month, day } = dateParts(nextDrawDate)
+    const registrationClosesAt = zonedWallClockToUtc(year, month, day, 0, 0, timeZone)
+    const registrationOpensAt = new Date(registrationClosesAt.getTime() - ballot.registrationWindowHours * 60 * 60 * 1000)
     if (!options.force && registrationOpensAt > now) return false // not yet time to open this cycle's registration
 
     const alreadyExists = await tx.ballotRun.findFirst({
       // A cancelled run still occupies this cycle. Otherwise the hourly
       // scheduler would silently reopen it after the admin cancelled it.
-      where: { ballotId, registrationClosesAt: nextDrawDate },
+      // Matched on the draw date in any timezone, so that changing the
+      // timezone does not open a second run for the same cycle.
+      where: { ballotId, registrationClosesAt: {
+        gte: new Date(nextDrawDate.getTime() - 14 * 60 * 60 * 1000), lte: new Date(nextDrawDate.getTime() + 14 * 60 * 60 * 1000),
+      } },
     })
     if (alreadyExists) return false
 
@@ -1010,7 +1069,7 @@ export async function ensureNextBallotRun(ballotId: string, options: { force?: b
         // open early by an admin, `now` IS the actual open time — there's no
         // "intended" time to honour instead, the admin's action is the intent.
         registrationOpensAt: options.force && registrationOpensAt > now ? now : registrationOpensAt,
-        registrationClosesAt: nextDrawDate,
+        registrationClosesAt,
         slotStartsAt,
         slotEndsAt,
         rules,

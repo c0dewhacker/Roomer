@@ -75,7 +75,7 @@ export function useUpdateBooking() {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Partial<{ startsAt: string; endsAt: string; notes: string }> }) =>
+    mutationFn: ({ id, body }: { id: string; body: Partial<{ startsAt: string; endsAt: string; notes: string | null }> }) =>
       bookingsApi.update(id, body),
     onSuccess: (res) => {
       toast.success(res.data.status === 'PENDING_APPROVAL'

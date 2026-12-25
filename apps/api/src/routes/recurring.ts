@@ -5,7 +5,7 @@ import { requireAuth } from '../middleware/requireAuth.js'
 import { z } from 'zod'
 import { enqueueNotification, promoteNextQueueEntry, fanOutFloorAvailable } from '../lib/queue.js'
 import { dispatchWebhook } from '../lib/webhook.js'
-import { assertBookable, isWithinAdvanceBookingWindow, lockAssetForBooking, lockUserForBookingQuota, checkZoneGroupOverlap, hasBlockingOverlap, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
+import { assertBookable, assertUnderBookingQuota, isWithinAdvanceBookingWindow, lockAssetForBooking, lockUserForBookingQuota, checkZoneGroupOverlap, hasBlockingOverlap, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
 import { resolveBuildingTimezone, zonedWallClockToUtc, localDateStr } from '../lib/timezone.js'
 import { getBuildingAdminUserIds, getFloorManagerUserIds } from '../middleware/requireRole.js'
 import { recordAuditLog } from '../lib/audit.js'
@@ -23,6 +23,13 @@ const createRecurringSchema = z.object({
   (d) => d.frequency !== 'WEEKLY' || d.dayOfWeek !== undefined,
   { message: 'dayOfWeek is required for weekly recurrence', path: ['dayOfWeek'] },
 )
+
+/** Carries an assertBookable refusal out of the extend transaction. */
+class NotBookableError extends Error {
+  constructor(public readonly code: string, public readonly status: number, message: string) {
+    super(message)
+  }
+}
 
 function parseTimeToMinutes(time: string): number {
   const [h, m] = time.split(':').map(Number)
@@ -184,6 +191,11 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
         // concurrent booking/reschedule by this same user in the same group.
         await lockUserForBookingQuota(tx, request.user.id)
 
+        const quota = await assertUnderBookingQuota(tx, request.user.id, request.user.globalRole === GlobalRole.SUPER_ADMIN)
+        if (!quota.ok) {
+          throw Object.assign(new Error('QUOTA'), { code: quota.code, status: quota.status, message: quota.message })
+        }
+
         // Check all slots for conflicts atomically
         for (const slot of slots) {
           if (await hasBlockingOverlap(tx, assetId, slot.startsAt, slot.endsAt)) {
@@ -192,11 +204,8 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
               conflictAt: slot.startsAt.toISOString().split('T')[0],
             })
           }
-          // A recurring series is exempt from booking-quota enforcement (it
-          // materialises every occurrence up front, which the quota isn't
-          // meant to cap), but not from the zone-group rule — a weekly series
-          // in Zone A still shouldn't coexist with the user's own booking in
-          // Zone B of the same group on an overlapping occurrence.
+          // Checked for every occurrence — a weekly series in Zone A shouldn't
+          // coexist with the user's own booking in Zone B of the same group.
           if (await checkZoneGroupOverlap(tx, request.user.id, assetId, slot.startsAt, slot.endsAt)) {
             throw Object.assign(new Error('CONFLICT'), {
               code: 'ZONE_GROUP_CONFLICT',
@@ -309,7 +318,10 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
 
       return reply.status(201).send({ data: rule })
     } catch (err: unknown) {
-      const e = err as { code?: string; conflictAt?: string }
+      const e = err as { code?: string; conflictAt?: string; status?: number; message?: string }
+      if (e.code === 'MAX_BOOKINGS_EXCEEDED') {
+        return reply.status(e.status ?? 409).send({ error: { message: e.message ?? 'Booking limit reached', code: e.code } })
+      }
       if (e.code === 'BOOKING_CONFLICT') {
         return reply.status(409).send({
           error: {
@@ -517,7 +529,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
           for (const slot of slots) {
             const gate = await assertBookable(tx, { id: freshRule.userId, globalRole: freshRule.user.globalRole }, freshRule.assetId, slot.startsAt, slot.endsAt)
             if (!gate.ok) {
-              throw Object.assign(new Error('NOT_BOOKABLE'), { code: gate.code, status: gate.status, message: gate.message })
+              throw new NotBookableError(gate.code, gate.status, gate.message)
             }
           }
 
@@ -542,6 +554,12 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
             }
           }
 
+          // The rule itself does not store the group size, so the new
+          // occurrences follow the last one already booked.
+          const latest = await tx.booking.findFirst({
+            where: { recurringRuleId: id }, orderBy: { startsAt: 'desc' }, select: { attendeeCount: true },
+          })
+
           const updated = await tx.recurringBookingRule.update({
             where: { id },
             data: {
@@ -554,6 +572,7 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
                   endsAt: s.endsAt,
                   status: requiresApproval ? 'PENDING_APPROVAL' : 'CONFIRMED',
                   approvalExpiresAt,
+                  attendeeCount: latest?.attendeeCount,
                 })),
               },
             },
@@ -753,8 +772,8 @@ export async function recurringBookingRoutes(fastify: FastifyInstance): Promise<
           error: { message: `You already have a booking in the same zone group on ${e.conflictAt} — the change was not applied`, code: 'ZONE_GROUP_CONFLICT' },
         })
       }
-      if (e.code === 'NOT_BOOKABLE') {
-        return reply.status(e.status ?? 400).send({ error: { message: e.message ?? 'Not bookable', code: 'NOT_BOOKABLE' } })
+      if (err instanceof NotBookableError) {
+        return reply.status(err.status).send({ error: { message: err.message, code: err.code } })
       }
       if (e.code === 'MAX_ADVANCE_EXCEEDED') {
         return reply.status(e.status ?? 400).send({ error: { message: e.message ?? 'Too far in advance', code: 'MAX_ADVANCE_EXCEEDED' } })

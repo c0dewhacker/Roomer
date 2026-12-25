@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { Upload, Download, CheckCircle2, AlertCircle, ChevronRight, ChevronDown, X } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { importApi, type ImportRow, type ImportResult } from '@/lib/api'
+import { parseCsv } from '@/lib/csv'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,41 +29,6 @@ function downloadTemplate() {
   a.download = 'roomer-import-template.csv'
   a.click()
   URL.revokeObjectURL(url)
-}
-
-// ─── CSV parser (handles quoted fields) ──────────────────────────────────────
-
-function parseCSVRow(line: string): string[] {
-  const fields: string[] = []
-  let i = 0
-  while (i <= line.length) {
-    if (i === line.length) { fields.push(''); break }
-    if (line[i] === '"') {
-      let field = ''; i++
-      while (i < line.length) {
-        if (line[i] === '"' && line[i + 1] === '"') { field += '"'; i += 2 }
-        else if (line[i] === '"') { i++; break }
-        else { field += line[i++] }
-      }
-      fields.push(field)
-      if (line[i] === ',') i++
-    } else {
-      const end = line.indexOf(',', i)
-      if (end === -1) { fields.push(line.slice(i)); break }
-      fields.push(line.slice(i, end)); i = end + 1
-    }
-  }
-  return fields
-}
-
-function parseCSV(text: string): Record<string, string>[] {
-  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().split('\n').filter(Boolean)
-  if (lines.length < 2) return []
-  const headers = parseCSVRow(lines[0]).map((h) => h.trim().toLowerCase())
-  return lines.slice(1).map((line) => {
-    const values = parseCSVRow(line)
-    return Object.fromEntries(headers.map((h, idx) => [h, (values[idx] ?? '').trim()]))
-  })
 }
 
 // ─── Preview tree ─────────────────────────────────────────────────────────────
@@ -194,7 +160,7 @@ export function BulkImportDialog({ open, onClose }: Props) {
   const handleClose = () => { reset(); onClose() }
 
   const processFile = useCallback((text: string) => {
-    const parsed = parseCSV(text)
+    const parsed = parseCsv(text)
     if (parsed.length === 0) {
       setParseErrors(['The file appears to be empty or has no data rows.'])
       return
