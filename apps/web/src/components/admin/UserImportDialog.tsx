@@ -187,7 +187,7 @@ export function UserImportDialog({ open, onClose }: Props) {
                 <ul className="text-xs text-muted-foreground space-y-0.5">
                   <li><strong>email</strong>, <strong>display_name</strong> — required</li>
                   <li><strong>password</strong> — optional; if omitted, a random one is set and shown to you once after the import</li>
-                  <li><strong>global_role</strong> — USER or SUPER_ADMIN (default: USER)</li>
+                  <li><strong>global_role</strong> — USER or SUPER_ADMIN; if blank, new users get USER and existing users keep their role</li>
                   <li><strong>access_groups</strong> — semicolon-separated group names, e.g. <code className="bg-muted px-1 rounded">Engineering;All Staff</code></li>
                   <li><strong>send_welcome_email</strong> — true/false (default: true for new users)</li>
                 </ul>
@@ -242,9 +242,13 @@ export function UserImportDialog({ open, onClose }: Props) {
                             <td className="px-3 py-1.5 truncate max-w-[180px]">{row.email}</td>
                             <td className="px-3 py-1.5 truncate max-w-[140px]">{row.display_name}</td>
                             <td className="px-3 py-1.5">
-                              <Badge variant={row.global_role?.toUpperCase() === 'SUPER_ADMIN' ? 'default' : 'secondary'} className="text-[10px]">
-                                {row.global_role?.toUpperCase() === 'SUPER_ADMIN' ? 'Admin' : 'User'}
-                              </Badge>
+                              {row.global_role ? (
+                                <Badge variant={row.global_role.toUpperCase() === 'SUPER_ADMIN' ? 'default' : 'secondary'} className="text-[10px]">
+                                  {row.global_role.toUpperCase() === 'SUPER_ADMIN' ? 'Admin' : 'User'}
+                                </Badge>
+                              ) : (
+                                <span className="text-muted-foreground">Not set</span>
+                              )}
                             </td>
                             <td className="px-3 py-1.5 truncate max-w-[120px] text-muted-foreground">{row.access_groups || '—'}</td>
                             <td className="px-3 py-1.5 text-muted-foreground">

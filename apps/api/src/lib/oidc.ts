@@ -1,4 +1,4 @@
-import { discovery, randomState, randomNonce, type Configuration, ClientSecretPost } from 'openid-client'
+import { discovery, randomState, randomNonce, randomPKCECodeVerifier, calculatePKCECodeChallenge, type Configuration, ClientSecretPost } from 'openid-client'
 import { findAuthConfig } from './prisma.js'
 import type { GroupMapping } from './group-mapping.js'
 import { decryptStringMaybe } from './encryption.js'
@@ -64,6 +64,14 @@ export function generateState(): string {
 
 export function generateNonce(): string {
   return randomNonce()
+}
+
+export function generateCodeVerifier(): string {
+  return randomPKCECodeVerifier()
+}
+
+export function codeChallengeFor(codeVerifier: string): Promise<string> {
+  return calculatePKCECodeChallenge(codeVerifier)
 }
 
 export async function getOidcConfig(): Promise<OidcConfig | null> {

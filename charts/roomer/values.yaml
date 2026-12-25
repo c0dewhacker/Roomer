@@ -209,10 +209,12 @@ postgresql:
   enabled: true
   auth:
     username: roomer
-    # Change this in production — or disable postgresql and use an external DB.
+    # Required for a new install — generate with: openssl rand -hex 32
     # Only applied when the database is first created; changing it later does
-    # not change the password inside PostgreSQL.
-    password: "roomer"
+    # not change the password inside PostgreSQL. Left empty on `helm upgrade`,
+    # the password already stored in the cluster is kept. Tools that render
+    # without cluster access (helm template, Argo CD) always need it set.
+    password: ""
     database: roomer
   server:
     image:
@@ -227,6 +229,16 @@ postgresql:
       enabled: true
       storageClass: ""
       size: 10Gi
+  networkPolicy:
+    # Only the API pods may connect to the database. Has an effect only if the
+    # cluster's network plugin enforces NetworkPolicy.
+    enabled: true
+    # More allowed sources, as NetworkPolicy ingress rules, e.g. a backup job:
+    #   - from:
+    #       - podSelector:
+    #           matchLabels: { app: db-backup }
+    #     ports: [{ port: 5432 }]
+    extraIngress: []
   migration:
     # Dump the chart 0.1.x Bitnami database and restore it into the new server
     # during `helm upgrade`. Has no effect on fresh installs.

@@ -57,7 +57,6 @@ POSTGRES_PASSWORD=<run: openssl rand -hex 32>
 APP_ORIGIN=http://localhost
 ROOMER_COOKIE_SECURE=false
 WEB_PORT=80
-ROOMER_EMAIL_FROM=noreply@roomer.local
 
 # Admin account. A random password is generated and logged on first start.
 ROOMER_SEED_ADMIN_EMAIL=admin@roomer.local
@@ -78,6 +77,8 @@ docker compose logs api | grep "seed"
 ```
 
 To choose the password yourself, set `ROOMER_SEED_ADMIN_PASSWORD` in your `.env` before the first start.
+
+**Set up email:** Roomer sends nothing until it has a mail server. Set one under **Settings → Email**, or with the `ROOMER_SMTP_*` variables below.
 
 **3. (Optional) Seed demo buildings and desks:**
 
@@ -101,7 +102,8 @@ All API variables use the `ROOMER_` prefix in the root `.env`. Unprefixed names 
 | `APP_ORIGIN` | `http://localhost:<WEB_PORT>` | Public URL used for `CORS_ORIGIN` and `APP_URL` on the API container. Include the port unless it is 80 or 443. |
 | `ROOMER_COOKIE_SECURE` | `true` | Set to `false` only for plain HTTP testing. |
 | `WEB_PORT` | `8999` | Host port for the web container. |
-| `ROOMER_EMAIL_FROM` | `noreply@roomer.local` | Sender address for system emails. |
+| `ROOMER_SMTP_HOST`, `ROOMER_SMTP_PORT`, `ROOMER_SMTP_SECURE`, `ROOMER_SMTP_USER`, `ROOMER_SMTP_PASS` | — | Your mail server. Each one that is set overrides, and locks, its field in **Settings → Email**. See [Email](#email). |
+| `ROOMER_EMAIL_FROM` | — | Sender address for system emails. Same rule as above. |
 | `ROOMER_SEED_ADMIN_EMAIL` | `admin@roomer.local` | Email for the super-admin account created on first seed. |
 | `ROOMER_SEED_ADMIN_PASSWORD` | *(random)* | Password for the super-admin account. If unset, a random password is generated and printed to the API container logs. |
 | `ROOMER_SEED_DEMO_DATA` | `false` | Set to `true` to seed demo buildings, floors, desks and a test user on first start. |
@@ -123,6 +125,17 @@ Postgres reads the variable only when it creates an empty database, so an existi
 3. Put the same value in `.env` as `POSTGRES_PASSWORD`, then run `docker compose up -d` with the new compose file.
 
 If you connect to the database from another machine, use an SSH tunnel to port 5435.
+
+### Email
+
+Compose used to send all email to a bundled [Mailpit](https://mailpit.axllent.org) test inbox, open to the network on port 8025 without a login. Mailpit is now for development only, and you choose the mail server.
+
+When upgrading an existing install:
+
+1. Remove the old container, because Compose leaves it running: `docker compose rm -sf mailpit`.
+2. Set your mail server under **Settings → Email**, or with `ROOMER_SMTP_*` in `.env`.
+
+To keep using Mailpit for testing, set `ROOMER_SMTP_HOST=mailpit` and `ROOMER_SMTP_PORT=1025` in `.env` and start with `docker compose --profile dev up -d`. Its ports are published on `127.0.0.1` only.
 
 ### Build from source
 
@@ -173,7 +186,7 @@ pnpm install
 ### 2. Start infrastructure
 
 ```bash
-docker compose up -d
+docker compose up -d postgres mailpit
 ```
 
 This starts PostgreSQL and [Mailpit](https://mailpit.axllent.org) (local SMTP catcher for dev email):
@@ -274,7 +287,7 @@ helm install roomer ./charts/roomer \
   --set secrets.databaseUrl="postgresql://user:pass@host:5432/roomer"
 ```
 
-`postgresql.enabled=false` is needed: while the bundled database is on, the chart ignores `secrets.databaseUrl`.
+`postgresql.enabled=false` is needed: while the bundled database is on, the chart ignores `secrets.databaseUrl`. To use the bundled database, replace the last two lines with `--set postgresql.auth.password=$(openssl rand -hex 32)`.
 The chart pins API and web images to `Chart.appVersion` by default. Its public URLs and secure-cookie setting follow `ingress.host` and `ingress.tls.enabled` unless overridden. Enable TLS (with cert-manager or an existing certificate Secret) for an internet-facing install.
 
 **TLS with cert-manager (Let's Encrypt):**
@@ -309,6 +322,19 @@ helm upgrade roomer ./charts/roomer -n roomer --reset-then-reuse-values --wait -
 - Large databases: raise `--timeout` (the dump runs inside it) and `postgresql.migration.timeoutSeconds`.
 - The old volume `data-<release>-postgresql-0` is kept, untouched and read-only, so you can roll back. The upgrade's notes print the exact rollback commands. Delete the volume once you're happy with the migration.
 - To migrate by hand instead, set `postgresql.migration.enabled=false`.
+
+**Upgrading to chart 0.4.0:**
+
+- `postgresql.auth.password` no longer defaults to `roomer`; a new install must set it. `helm upgrade` reuses the password already stored in the cluster, so it needs no change. Tools that render the chart without cluster access, such as Argo CD, can't read it: set the value explicitly (`roomer` if you never chose one) before upgrading.
+- If your password is still `roomer`, change it in the database and in the chart together:
+
+  ```bash
+  kubectl -n roomer exec roomer-postgres-0 -- psql -U roomer -d roomer -c "ALTER USER roomer PASSWORD '<new password>'"
+  helm upgrade roomer ./charts/roomer -n roomer --reset-then-reuse-values --set postgresql.auth.password='<new password>'
+  ```
+
+- Only the API pods can now reach the bundled database, if your cluster's network plugin enforces NetworkPolicy. Allow anything else that needs it, such as a backup job, with `postgresql.networkPolicy.extraIngress`.
+- The web pod no longer runs as root, and nginx listens on 8080 inside it. The Service still uses port 80. This needs the web image released with this chart or a later one, so remove any older `web.image.tag`.
 
 See the [Kubernetes Deployment](https://github.com/c0dewhacker/Roomer/wiki/Kubernetes-Deployment) wiki page for the full values reference and upgrade instructions.
 

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { env } from '../env.js'
-import { getOidcClientConfig, getOidcConfig, generateState, generateNonce } from '../lib/oidc.js'
+import { getOidcClientConfig, getOidcConfig, generateState, generateNonce, generateCodeVerifier, codeChallengeFor } from '../lib/oidc.js'
 import { buildAuthorizationUrl, authorizationCodeGrant, fetchUserInfo } from 'openid-client'
 import { getSamlConfig, buildSaml, extractEmailFromProfile, extractDisplayNameFromProfile, extractGroupsFromProfile, extractDepartmentFromProfile, extractManagerFromProfile, type SamlProfile } from '../lib/saml.js'
 import { applyGroupMappings, recordLastIdpGroups } from '../lib/group-mapping.js'
@@ -147,8 +147,8 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   // ─── OIDC ──────────────────────────────────────────────────────────────────
 
   // GET /auth/oidc/authorize — redirect to IdP
-  // The session is used exclusively to store the short-lived OIDC state/nonce
-  // parameters needed to validate the callback. It is NOT used for user auth.
+  // The session is used exclusively to store the short-lived OIDC state, nonce
+  // and PKCE verifier needed to validate the callback. It is NOT used for user auth.
   fastify.get('/oidc/authorize', { config: { rateLimit: SSO_RATE_LIMIT } }, async (request, reply) => {
     const config = await getOidcClientConfig()
     const cfg = await getOidcConfig()
@@ -158,6 +158,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
 
     const state = generateState()
     const nonce = generateNonce()
+    const codeVerifier = generateCodeVerifier()
 
     // Regenerate the session before writing OIDC state to prevent session fixation.
     // If an attacker has pre-set the victim's session ID (via cookie injection or
@@ -166,6 +167,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
     await request.session.regenerate()
     request.session.oidcState = state
     request.session.oidcNonce = nonce
+    request.session.oidcCodeVerifier = codeVerifier
     await request.session.save()
 
     const authUrl = buildAuthorizationUrl(config, {
@@ -173,6 +175,8 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
       scope: cfg.scope ?? 'openid profile email',
       state,
       nonce,
+      code_challenge: await codeChallengeFor(codeVerifier),
+      code_challenge_method: 'S256',
     })
 
     return reply.redirect(authUrl.href)
@@ -190,10 +194,20 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
     try {
       const storedState = request.session.oidcState
       const storedNonce = request.session.oidcNonce
+      const storedCodeVerifier = request.session.oidcCodeVerifier
+
+      // This browser has no login in progress. Without this check, a callback
+      // link made from someone else's login would sign the visitor in as them:
+      // openid-client accepts a missing state and nonce when told to expect none.
+      if (!storedState || !storedNonce || !storedCodeVerifier) {
+        fastify.log.warn('OIDC callback rejected: no login in progress for this browser')
+        return reply.redirect(`${env.APP_URL}/login?error=oidc_callback_failed`)
+      }
 
       // Clear OIDC state from session immediately — it served its one-time purpose
       request.session.oidcState = undefined
       request.session.oidcNonce = undefined
+      request.session.oidcCodeVerifier = undefined
       await request.session.save()
 
       // The token request repeats the redirect URI and it must match the one
@@ -205,6 +219,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
       const tokenSet = await authorizationCodeGrant(config, callbackUrl, {
         expectedState: storedState,
         expectedNonce: storedNonce,
+        pkceCodeVerifier: storedCodeVerifier,
       })
 
       const subject = tokenSet.claims()?.sub
