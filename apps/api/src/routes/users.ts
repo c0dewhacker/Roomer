@@ -868,6 +868,7 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
       let created = 0
       let updated = 0
       const errors: Array<{ row: number; message: string }> = []
+      const generatedPasswords: Array<{ email: string; password: string }> = []
 
       // Validate all rows first. A CSV blank cell parses to '' (not absent), but
       // password/global_role are meant to be optional-with-a-default (see the
@@ -954,7 +955,9 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
             userId = existing.id
             updated++
           } else {
-            const password = row.password?.trim() || crypto.randomBytes(12).toString('base64url')
+            const givenPassword = row.password?.trim()
+            // Hex, so a spreadsheet never reads a leading - as a formula.
+            const password = givenPassword || crypto.randomBytes(12).toString('hex')
             const passwordHash = await bcryptjs.hash(password, 12)
             const user = await prisma.user.create({
               data: { email: row.email, displayName: row.display_name, passwordHash, globalRole: row.global_role as GlobalRole },
@@ -962,6 +965,7 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
             })
             userId = user.id
             created++
+            if (!givenPassword) generatedPasswords.push({ email: row.email, password })
             dispatchWebhook('user.created', { id: userId, email: row.email, displayName: row.display_name, globalRole: row.global_role as GlobalRole }).catch(() => {})
             if (row.send_welcome_email) {
               enqueueNotification({ type: NotificationType.WELCOME, userId }).catch(() => {})
@@ -997,7 +1001,9 @@ export async function userRoutes(fastify: FastifyInstance): Promise<void> {
         ipAddress: request.ip,
       }, request.log)
 
-      return reply.status(200).send({ data: { created, updated, errors } })
+      // The generated passwords exist in readable form only in this response, so
+      // the admin can hand them out. They are never stored, logged or audited.
+      return reply.status(200).header('Cache-Control', 'no-store').send({ data: { created, updated, errors, generatedPasswords } })
     },
   )
 }

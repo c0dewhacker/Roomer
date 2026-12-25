@@ -15,10 +15,10 @@ export function DeskList({ desks, onSelect }: { desks: AssetWithStatus[]; onSele
       {desks.map((desk) => (
         <li key={desk.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
-            <p className="font-medium">{desk.bookingLabel || desk.name}</p>
-            <p className="text-sm text-muted-foreground">{desk.zoneName} · {statusText(desk)}</p>
+            <p className="font-medium">{desk.name}</p>
+            <p className="text-sm text-muted-foreground">{[desk.zoneName, desk.bookingLabel !== desk.name && desk.bookingLabel, statusText(desk)].filter(Boolean).join(' · ')}</p>
           </div>
-          <Button variant="outline" onClick={() => onSelect(desk)} aria-label={`View ${desk.bookingLabel || desk.name}, ${statusText(desk)}`}>
+          <Button variant="outline" onClick={() => onSelect(desk)} aria-label={`View ${desk.name}, ${statusText(desk)}`}>
             View desk
           </Button>
         </li>

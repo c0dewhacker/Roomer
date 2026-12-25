@@ -308,6 +308,10 @@ export interface GroupPatch {
   replaceMemberIds: string[] | null
 }
 
+export function memberIds(members: unknown[]): string[] {
+  return (members as Array<{ value?: string } | null>).map((m) => m?.value).filter((v): v is string => !!v)
+}
+
 export function applyGroupPatchOps(
   operations: Array<{ op: string; path?: string; value?: unknown }>,
 ): GroupPatch {
@@ -317,22 +321,18 @@ export function applyGroupPatchOps(
     const lower = op.op.toLowerCase()
     const path = op.path ?? ''
 
-    if (lower === 'replace' && (path === 'members' || path === '')) {
-      const members = (path === 'members' ? op.value : (op.value as Record<string, unknown>)?.members)
-      if (Array.isArray(members)) {
-        patch.replaceMemberIds = (members as Array<{ value?: string }>)
-          .map((m) => m.value)
-          .filter((v): v is string => !!v)
-      }
-    } else if (lower === 'replace' || lower === 'add') {
-      if (path === 'displayName' && typeof op.value === 'string') patch.displayName = op.value
-      if (path === 'members' || path === '') {
-        const members = (path === 'members' ? op.value : (op.value as Record<string, unknown>)?.members)
-        if (Array.isArray(members)) {
-          for (const m of members as Array<{ value?: string }>) {
-            if (m.value) patch.addMemberIds.push(m.value)
-          }
-        }
+    if (lower === 'replace' || lower === 'add') {
+      // Without a path the value is an object of attributes, as Okta sends for
+      // a rename: `{ op: 'replace', value: { id, displayName } }`.
+      const attrs = path === ''
+        ? (op.value && typeof op.value === 'object' ? op.value as Record<string, unknown> : {})
+        : { [path]: op.value }
+
+      if (typeof attrs.displayName === 'string') patch.displayName = attrs.displayName
+      if (Array.isArray(attrs.members)) {
+        const ids = memberIds(attrs.members)
+        if (lower === 'replace') patch.replaceMemberIds = ids
+        else patch.addMemberIds.push(...ids)
       }
     }
 

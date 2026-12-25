@@ -7,7 +7,7 @@ import { enqueueNotification, promoteNextQueueEntry } from '../../lib/queue.js'
 import { notifyApprovers, resolveApprovalGate } from '../../lib/approval.js'
 import { dispatchWebhook } from '../../lib/webhook.js'
 import { checkGroupAccess } from '../groups.js'
-import { assertBookable, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation } from '../../lib/booking.js'
+import { assertBookable, assertNotInPast, assertWithinAdvanceWindow, hasBlockingOverlap, checkZoneGroupOverlap, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation } from '../../lib/booking.js'
 import { resolveBuildingTimezone } from '../../lib/timezone.js'
 import { recordAuditLog } from '../../lib/audit.js'
 import { sendGuestBookingInvite } from '../../lib/guest-booking.js'
@@ -95,8 +95,9 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
       if (pendingSwap || pendingTransfer) {
         return reply.status(409).send({ error: { message: 'This booking has a pending swap or transfer request — resolve or cancel it before rescheduling', code: 'SWAP_ALREADY_PENDING' } })
       }
-      if (!isNotAlreadyElapsed(newEndsAt)) {
-        return reply.status(400).send({ error: { message: 'This time slot has already passed', code: 'ALREADY_ELAPSED' } })
+      const notPast = await assertNotInPast(prisma, booking.assetId, { startsAt: newStartsAt, endsAt: newEndsAt }, booking.startsAt)
+      if (!notPast.ok) {
+        return reply.status(notPast.status).send({ error: { message: notPast.message, code: notPast.code } })
       }
       // Checked against the booking's OWNER, not the acting caller — an
       // admin/floor manager rescheduling on someone else's behalf must not
@@ -109,13 +110,9 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
       if (!gate.ok) {
         return reply.status(gate.status).send({ error: { message: gate.message, code: gate.code } })
       }
-      if (booking.user.globalRole !== GlobalRole.SUPER_ADMIN) {
-        const org = await prisma.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
-        if (!isWithinAdvanceBookingWindow(newStartsAt, org?.maxAdvanceBookingDays)) {
-          return reply.status(400).send({
-            error: { message: `Bookings cannot be made more than ${org?.maxAdvanceBookingDays} days in advance`, code: 'MAX_ADVANCE_EXCEEDED' },
-          })
-        }
+      const window = await assertWithinAdvanceWindow(prisma, booking.user, { startsAt: newStartsAt, endsAt: newEndsAt })
+      if (!window.ok) {
+        return reply.status(window.status).send({ error: { message: window.message, code: window.code } })
       }
     }
 
@@ -183,6 +180,9 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
             // has nothing calendar-relevant to re-send, so it shouldn't move
             // the sequence a client would use to judge "is this newer".
             ...(timeChanged ? { icsSequence: { increment: 1 } } : {}),
+            // Nobody has arrived for a slot that has not started yet, and the
+            // new time deserves its own reminder.
+            ...(newStartsAt > new Date() && newStartsAt.getTime() !== booking.startsAt.getTime() ? { checkedInAt: null, reminderSentAt: null } : {}),
             ...approvalChange,
           },
         })

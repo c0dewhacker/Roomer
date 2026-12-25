@@ -33,12 +33,14 @@ import { getDateFormat } from '@/lib/dateFormat'
 import { useAuthStore } from '@/stores/auth'
 import { assetsApi, usersApi, settingsApi, recurringBookingsApi } from '@/lib/api'
 import type { AssetWithStatus } from '@/types'
+import { canManageFloor } from '@/lib/permissions'
 import { WEEKDAYS, presetTimes, type TimePreset } from './desk-panel-model'
 
 interface DeskPanelProps {
   desk: AssetWithStatus | null
   date: Date
   floorId?: string
+  buildingId?: string
   floorZones?: Array<{ id: string; name: string; colour: string }>
   onClose: () => void
   onBookingCreated: () => void
@@ -342,8 +344,9 @@ function EditAssetDialog({
     mutationFn: () =>
       assetsApi.update(desk.id, {
         name: name.trim(),
-        description: description.trim() || undefined,
-        bookingLabel: bookingLabel.trim() || undefined,
+        // Sent when empty too, so that clearing a field clears it.
+        description: description.trim(),
+        bookingLabel: bookingLabel.trim() || null,
         amenities,
         bookingStatus,
       }),
@@ -509,7 +512,7 @@ function AvailableDaysEditor({ deskId }: { deskId: string }) {
 
 // ─── Main DeskPanel ───────────────────────────────────────────────────────────
 
-export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onClose, onBookingCreated }: DeskPanelProps) {
+export function DeskPanel({ desk, date, floorId, buildingId, floorZones = [], onClose, onBookingCreated }: DeskPanelProps) {
   const [timePreset, setTimePreset] = useState<TimePreset>('full')
   const [customStart, setCustomStart] = useState('09:00')
   const [customEnd, setCustomEnd] = useState('17:00')
@@ -549,17 +552,7 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
 
   const { user } = useAuthStore()
   const isAdmin = user?.globalRole === 'SUPER_ADMIN'
-  const isFloorManager = !isAdmin && (
-    (user?.resourceRoles ?? []).some(
-      (r) => r.scopeType === 'FLOOR' && r.floorId === _floorId && r.role === 'FLOOR_MANAGER',
-    ) ||
-    (user?.groupMemberships ?? []).some((m) =>
-      (m.group.groupResourceRoles ?? []).some(
-        (r) => r.scopeType === 'FLOOR' && r.floorId === _floorId && r.role === 'FLOOR_MANAGER',
-      )
-    )
-  )
-  const canManageDesk = isAdmin || isFloorManager
+  const canManageDesk = canManageFloor(user, floorId, buildingId)
 
   // Public endpoint, not getOrg()/'organisation' — that one is
   // SUPER_ADMIN-gated and every non-admin user booking a desk would silently
@@ -933,6 +926,31 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     </AlertDialog>
   )
 
+  const customTimeInputs = timePreset === 'custom' && (
+    <div className="grid grid-cols-2 gap-3">
+      <div>
+        <Label htmlFor="custom-start" className="text-xs">Start time</Label>
+        <Input
+          id="custom-start"
+          type="time"
+          value={customStart}
+          onChange={(e) => setCustomStart(e.target.value)}
+          className="mt-1"
+        />
+      </div>
+      <div>
+        <Label htmlFor="custom-end" className="text-xs">End time</Label>
+        <Input
+          id="custom-end"
+          type="time"
+          value={customEnd}
+          onChange={(e) => setCustomEnd(e.target.value)}
+          className="mt-1"
+        />
+      </div>
+    </div>
+  )
+
   const needsAllowList = desk.rawBookingStatus === 'RESTRICTED' || desk.rawBookingStatus === 'ASSIGNED'
 
   return (
@@ -1109,28 +1127,7 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                   </Select>
                 </div>
 
-                {timePreset === 'custom' && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label className="text-xs">Start time</Label>
-                      <Input
-                        type="time"
-                        value={customStart}
-                        onChange={(e) => setCustomStart(e.target.value)}
-                        className="mt-1"
-                      />
-                    </div>
-                    <div>
-                      <Label className="text-xs">End time</Label>
-                      <Input
-                        type="time"
-                        value={customEnd}
-                        onChange={(e) => setCustomEnd(e.target.value)}
-                        className="mt-1"
-                      />
-                    </div>
-                  </div>
-                )}
+                {customTimeInputs}
 
                 {!!desk.capacity && desk.capacity > 1 && (
                   <div>
@@ -1398,6 +1395,8 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                   </Select>
                 </div>
 
+                {customTimeInputs}
+
                 <div>
                   <Label className="text-xs text-muted-foreground">
                     Queue expiry (optional — defaults to 2h before start)
@@ -1527,6 +1526,8 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                     </SelectContent>
                   </Select>
                 </div>
+
+                {customTimeInputs}
 
                 <div>
                   <Label className="text-xs text-muted-foreground">

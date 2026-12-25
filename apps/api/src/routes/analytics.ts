@@ -8,7 +8,7 @@ import { wantsCsv, sendCsv } from '../lib/csv.js'
 import { resolveBuildingTimezone, calendarDaysUntil } from '../lib/timezone.js'
 import { z } from 'zod'
 import { calendarDateSchema } from '@roomer/shared'
-import { effectiveDateRangeStrings, localDayBoundsSql, calendarDateObjects, localDayBoundsForBuilding, workingHoursSpanForBuilding, overlapHours, countWorkingDays } from './analytics-helpers.js'
+import { effectiveDateRangeStrings, localDayBoundsSql, calendarDateObjects, localDayBoundsForBuilding, workingHoursSpanForBuilding, overlapHours, countWorkingDays, monthsInRange } from './analytics-helpers.js'
 
 const analyticsQuerySchema = z.object({
   startDate: calendarDateSchema.optional(),
@@ -1314,59 +1314,70 @@ export async function analyticsRoutes(fastify: FastifyInstance): Promise<void> {
         const [ey, em] = endDateStr.split('-').map(Number)
         startDateStr = new Date(Date.UTC(ey, em - 1 - 5, 1)).toISOString().slice(0, 10)
       }
-      const { startLocal, endLocal } = localDayBoundsSql(startDateStr, endDateStr)
-      const orgDefaultTz = await resolveBuildingTimezone(prisma, null)
-
       const buildingIdFilter = result.data.buildingId
         ? [result.data.buildingId]
         : !isSuperAdmin ? managedBuildingIds : null
+      const assetScope = buildingIdFilter ? { floor: { buildingId: { in: buildingIdFilter } } } : {}
 
-      type MonthRow = { month: Date; count: bigint }
-      const monthRows = buildingIdFilter
-        ? await prisma.$queryRaw<MonthRow[]>`
-            SELECT DATE_TRUNC('month', (b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) AS month, COUNT(*)::bigint AS count
-            FROM "Booking" b
-            JOIN "Asset" a ON a.id = b."assetId"
-            JOIN "Floor" f ON f.id = a."floorId"
-            JOIN "Building" bld ON bld.id = f."buildingId"
-            WHERE ((b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) >= ${startLocal}::timestamp
-              AND ((b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) <= ${endLocal}::timestamp
-              AND b.status IN ('CONFIRMED', 'COMPLETED') AND f."buildingId" = ANY(${buildingIdFilter})
-            GROUP BY month
-            ORDER BY month ASC
-          `
-        : await prisma.$queryRaw<MonthRow[]>`
-            SELECT DATE_TRUNC('month', (b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) AS month, COUNT(*)::bigint AS count
-            FROM "Booking" b
-            LEFT JOIN "Asset" a ON a.id = b."assetId"
-            LEFT JOIN "Floor" f ON f.id = a."floorId"
-            LEFT JOIN "Building" bld ON bld.id = f."buildingId"
-            WHERE ((b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) >= ${startLocal}::timestamp
-              AND ((b."startsAt" AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bld.timezone, ${orgDefaultTz})) <= ${endLocal}::timestamp
-              AND b.status IN ('CONFIRMED', 'COMPLETED')
-            GROUP BY month
-            ORDER BY month ASC
-          `
-
-      const assetBuildingFilter = buildingIdFilter ? { floor: { buildingId: { in: buildingIdFilter } } } : {}
-      const [bookableDesks, assignedDesks] = await Promise.all([
-        prisma.asset.count({ where: { isBookable: true, bookingStatus: { in: ['OPEN', 'RESTRICTED'] }, ...assetBuildingFilter } }),
-        prisma.asset.count({ where: { isBookable: true, bookingStatus: 'ASSIGNED', ...assetBuildingFilter } }),
+      // Hours booked over hours available, as in /summary, so the trend and
+      // the headline figure agree. The database filter is widened by ±14h and
+      // the exact building-local month is applied below.
+      const { startDate: calStart, endDate: calEnd } = calendarDateObjects(startDateStr, endDateStr)
+      const [bookings, activeAssets] = await Promise.all([
+        prisma.booking.findMany({
+          where: {
+            startsAt: { gte: new Date(calStart.getTime() - 14 * 3600000), lte: new Date(calEnd.getTime() + 14 * 3600000) },
+            status: { in: ['CONFIRMED', 'COMPLETED'] },
+            ...(buildingIdFilter ? { asset: assetScope } : {}),
+          },
+          select: { assetId: true, startsAt: true, endsAt: true, asset: { select: { floor: { select: { buildingId: true } } } } },
+        }),
+        prisma.asset.findMany({
+          where: { isBookable: true, bookingStatus: { in: ['OPEN', 'RESTRICTED', 'ASSIGNED'] }, ...assetScope },
+          select: { id: true, floor: { select: { buildingId: true } } },
+        }),
       ])
-      const activeDesks = bookableDesks + assignedDesks
+      const activeAssetIds = new Set(activeAssets.map((a) => a.id))
+      const desksByBuilding = new Map<string | null, number>()
+      for (const a of activeAssets) {
+        const buildingId = a.floor?.buildingId ?? null
+        desksByBuilding.set(buildingId, (desksByBuilding.get(buildingId) ?? 0) + 1)
+      }
+      const bookingsByBuilding = new Map<string | null, typeof bookings>()
+      for (const b of bookings) {
+        const buildingId = b.asset.floor?.buildingId ?? null
+        const list = bookingsByBuilding.get(buildingId)
+        if (list) list.push(b)
+        else bookingsByBuilding.set(buildingId, [b])
+      }
 
-      const data = monthRows.map((row) => {
-        const monthStart = new Date(row.month)
-        const monthEnd = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0, 23, 59, 59, 999))
-        const workingDays = countWorkingDays(monthStart, monthEnd)
-        const capacity = activeDesks * workingDays
-        const bookingCount = Number(row.count)
-        return {
-          month: monthStart.toISOString().slice(0, 7),
-          bookingCount,
-          utilisationPct: capacity > 0 ? Math.round((bookingCount / capacity) * 100) : 0,
+      const hoursCache = new Map<string | null, number>()
+      const data: Array<{ month: string; bookingCount: number; utilisationPct: number }> = []
+      for (const range of monthsInRange(startDateStr, endDateStr)) {
+        const boundsCache = new Map<string | null, { start: Date; endExclusive: Date }>()
+        let bookingCount = 0
+        let bookedHours = 0
+        for (const [buildingId, list] of bookingsByBuilding) {
+          const { start, endExclusive } = await localDayBoundsForBuilding(buildingId, range.startDateStr, range.endDateStr, boundsCache)
+          for (const b of list) {
+            if (b.startsAt >= start && b.startsAt < endExclusive) bookingCount++
+            if (activeAssetIds.has(b.assetId)) bookedHours += overlapHours(b.startsAt, b.endsAt, start, endExclusive)
+          }
         }
-      })
+        if (bookingCount === 0) continue
+
+        const days = calendarDateObjects(range.startDateStr, range.endDateStr)
+        const workingDays = countWorkingDays(days.startDate, days.endDate)
+        let capacityHours = 0
+        for (const [buildingId, count] of desksByBuilding) {
+          capacityHours += count * workingDays * (await workingHoursSpanForBuilding(buildingId, hoursCache))
+        }
+        data.push({
+          month: range.startDateStr.slice(0, 7),
+          bookingCount,
+          utilisationPct: capacityHours > 0 ? Math.round((bookedHours / capacityHours) * 100) : 0,
+        })
+      }
 
       if (wantsCsv(request)) {
         return sendCsv(reply, 'utilisation-trend.csv', ['Month', 'Bookings', 'Utilisation %'], data.map((d) => [d.month, d.bookingCount, d.utilisationPct]))

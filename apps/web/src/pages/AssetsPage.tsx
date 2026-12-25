@@ -124,7 +124,7 @@ function FavouritesSection() {
           <Card key={asset.id}>
             <CardContent className="p-4 flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <p className="font-medium truncate">{asset.bookingLabel || asset.name}</p>
+                <p className="font-medium truncate">{asset.name}</p>
                 {(asset.floor?.building?.name || asset.floor?.name) && (
                   <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground truncate">
                     <MapPin className="h-3 w-3 shrink-0" />

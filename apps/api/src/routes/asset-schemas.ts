@@ -29,8 +29,10 @@ export const createAssetSchema = z.object({
 export const updateAssetSchema = z.object({
   categoryId: z.string().min(1).optional(), name: z.string().trim().min(1).max(255).optional(),
   description: z.string().optional(),
-  serialNumber: z.string().optional().transform((v) => v === '' ? undefined : v),
-  assetTag: z.string().optional().transform((v) => v === '' ? undefined : v),
+  // An emptied field clears the stored value. assetTag is unique, so it has to
+  // be stored as null, not as an empty string.
+  serialNumber: z.string().nullable().optional().transform((v) => v === '' ? null : v),
+  assetTag: z.string().nullable().optional().transform((v) => v === '' ? null : v),
   status: z.enum(['AVAILABLE', 'ASSIGNED', 'MAINTENANCE', 'RETIRED', 'DISABLED']).optional(),
   purchaseDate: z.string().datetime().optional(), warrantyExpiry: z.string().datetime().optional(),
   notes: z.string().optional(), isBookable: z.boolean().optional(),

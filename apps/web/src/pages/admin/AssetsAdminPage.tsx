@@ -52,6 +52,7 @@ import {
 } from '@/components/ui/table'
 import type { Asset, AssetCategory } from '@/types'
 import { useAuthStore } from '@/stores/auth'
+import { canManageFloor } from '@/lib/permissions'
 
 // Physical status badge colours (asset.status)
 const statusClass: Record<string, string> = {
@@ -652,21 +653,8 @@ function CategoryDialog({ open, onClose, existing }: { open: boolean; onClose: (
 function AssetsTab({ categories, isSuperAdmin }: { categories: AssetCategory[]; isSuperAdmin: boolean }) {
   const qc = useQueryClient()
   const user = useAuthStore((s) => s.user)
-  // Mirrors the backend's own DELETE /assets/:id authorization
-  // (isFloorManagerForFloor) — floor managers can legitimately delete an
-  // asset on their own floor, but this page only ever showed the Delete
-  // control to SUPER_ADMIN, leaving them with no UI path to an action the
-  // API would actually allow. Same floor-scoped pattern DeskPanel.tsx's own
-  // canManageDesk already uses (does not additionally check BUILDING_ADMIN
-  // inheritance — a separate, pre-existing gap in that same pattern, not
-  // introduced or fixed here).
-  const canManageAsset = (asset: Asset) =>
-    isSuperAdmin || (!!asset.floorId && (
-      (user?.resourceRoles ?? []).some((r) => r.scopeType === 'FLOOR' && r.floorId === asset.floorId && r.role === 'FLOOR_MANAGER') ||
-      (user?.groupMemberships ?? []).some((m) =>
-        (m.group.groupResourceRoles ?? []).some((r) => r.scopeType === 'FLOOR' && r.floorId === asset.floorId && r.role === 'FLOOR_MANAGER')
-      )
-    ))
+  // Mirrors the API's own check for editing and deleting an asset.
+  const canManageAsset = (asset: Asset) => canManageFloor(user, asset.floorId, asset.floor?.buildingId)
   const [search, setSearch] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Asset | undefined>()

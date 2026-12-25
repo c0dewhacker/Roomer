@@ -134,6 +134,11 @@ function searchAsync(
       if (err) { client.removeListener('error', onError); reject(err); return }
       const entries: ldap.SearchEntry[] = []
       res.on('searchEntry', (entry) => entries.push(entry))
+      // A server without paging answers in one go, which is complete. Losing
+      // the paging control part-way is not, so that fails the search.
+      let pages = 0
+      res.on('page', () => { pages++ })
+      res.on('pageError', (pageErr) => { if (pages > 1) reject(pageErr) })
       res.on('error', (searchErr) => { client.removeListener('error', onError); reject(searchErr) })
       res.on('end', () => { client.removeListener('error', onError); resolve(entries) })
     })
@@ -210,6 +215,8 @@ async function runLdapSync(cfg: LdapConfig): Promise<LdapSyncResult> {
       filter: syncFilter,
       scope: syncScope,
       attributes: attrs,
+      // Directories cap an unpaged search (Active Directory at 1,000 entries).
+      paged: true,
     })
 
     const seenEmails = new Set<string>()

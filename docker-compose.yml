@@ -50,7 +50,7 @@ services:
       ROOMER_ENCRYPTION_KEY: ${ROOMER_ENCRYPTION_KEY:?Set ROOMER_ENCRYPTION_KEY, generated with openssl rand -hex 32}
       ROOMER_PORT: "3001"
       ROOMER_HOST: "0.0.0.0"
-      ROOMER_CORS_ORIGIN: ${APP_ORIGIN:-http://localhost}
+      ROOMER_CORS_ORIGIN: ${APP_ORIGIN:-http://localhost:${WEB_PORT:-8999}}
       ROOMER_COOKIE_SECURE: ${ROOMER_COOKIE_SECURE:-true}
       # Peers trusted to set X-Forwarded-For, which is what request.ip
       # resolves to (rate-limit keying + audit-log ipAddress). The web
@@ -59,7 +59,7 @@ services:
       # letting a client set its own request.ip and mint a fresh rate-limit
       # bucket per request.
       ROOMER_TRUST_PROXY: "loopback,uniquelocal"
-      ROOMER_APP_URL: ${APP_ORIGIN:-http://localhost}
+      ROOMER_APP_URL: ${APP_ORIGIN:-http://localhost:${WEB_PORT:-8999}}
       ROOMER_FILE_STORAGE_PATH: /app/uploads
       # Uploaded files: "local" (the uploads_data volume) or "s3" (any
       # S3-compatible bucket — see "File storage" in the README).

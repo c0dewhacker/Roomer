@@ -2,7 +2,7 @@ import path from 'path'
 import { randomBytes } from 'crypto'
 import type { Readable } from 'stream'
 import type { MultipartFile } from '@fastify/multipart'
-import sharp from 'sharp'
+import sharp, { type Sharp } from 'sharp'
 import { env } from '../env.js'
 import { FloorPlanFileType } from '@roomer/shared'
 import { LocalStorageBackend, S3StorageBackend, type StorageBackend } from './storage-backend.js'
@@ -290,6 +290,21 @@ async function saveDxfFloorPlan(
 
 // ─── Branding image storage ────────────────────────────────────────────────
 
+/** Converts an upload to PNG. A file that starts like an image but can't be decoded is INVALID_IMAGE. */
+async function renderPng(buffer: Buffer, resize: (image: Sharp) => Sharp): Promise<Buffer> {
+  try {
+    return await resize(sharp(buffer)).png().toBuffer()
+  } catch (err) {
+    throw Object.assign(new Error('Image could not be read'), { code: 'INVALID_IMAGE', cause: err })
+  }
+}
+
+/** True for the errors an unusable image upload causes, as opposed to a storage failure. */
+export function isInvalidImageError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code
+  return code === 'INVALID_MAGIC' || code === 'INVALID_IMAGE'
+}
+
 /**
  * Save a logo or favicon upload, converting it to PNG with appropriate dimensions.
  * Returns the relative storage path.
@@ -310,10 +325,10 @@ export async function saveBrandingImage(
   if (!checkFileMagic(buffer, file.mimetype)) {
     throw Object.assign(new Error('File content does not match the declared MIME type'), { code: 'INVALID_MAGIC' })
   }
-  const png = slot === 'favicon'
-    ? await sharp(buffer).resize(64, 64, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer()
+  const png = await renderPng(buffer, (image) => slot === 'favicon'
+    ? image.resize(64, 64, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
     // logo: max 512 wide, max 128 tall, preserve aspect ratio
-    : await sharp(buffer).resize(512, 128, { fit: 'inside', withoutEnlargement: true }).png().toBuffer()
+    : image.resize(512, 128, { fit: 'inside', withoutEnlargement: true }))
   await writeStoredFile(relPath, png, 'image/png')
   return relPath
 }
@@ -327,7 +342,8 @@ export async function saveCategoryIcon(file: MultipartFile, categoryId: string):
   }
   const relPath = path.join(CATEGORY_ICONS_DIR, `${categoryId}.png`)
   // Normalise to 64×64 PNG so the canvas can render it at a consistent size
-  const png = await sharp(buffer).resize(64, 64, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer()
+  const png = await renderPng(buffer, (image) =>
+    image.resize(64, 64, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }))
   await writeStoredFile(relPath, png, 'image/png')
   return relPath
 }

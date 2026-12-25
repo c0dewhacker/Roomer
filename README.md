@@ -98,7 +98,7 @@ All API variables use the `ROOMER_` prefix in the root `.env`. Unprefixed names 
 | `ROOMER_SESSION_SECRET` | — | **Required.** 32+ character random string. Generate with `openssl rand -hex 32`. |
 | `ROOMER_ENCRYPTION_KEY` | — | **Required.** 64 hex-char AES-256 key for encrypting auth provider secrets at rest. Generate with `openssl rand -hex 32`. |
 | `POSTGRES_PASSWORD` | — | **Required.** Password for the bundled database. Use letters and digits only, for example from `openssl rand -hex 32`. Existing installs: see [Database password](#database-password). |
-| `APP_ORIGIN` | `http://localhost` | Public URL used for `CORS_ORIGIN` and `APP_URL` on the API container. |
+| `APP_ORIGIN` | `http://localhost:<WEB_PORT>` | Public URL used for `CORS_ORIGIN` and `APP_URL` on the API container. Include the port unless it is 80 or 443. |
 | `ROOMER_COOKIE_SECURE` | `true` | Set to `false` only for plain HTTP testing. |
 | `WEB_PORT` | `8999` | Host port for the web container. |
 | `ROOMER_EMAIL_FROM` | `noreply@roomer.local` | Sender address for system emails. |

@@ -14,7 +14,7 @@ import { enqueueNotification, fanOutFloorAvailable, promoteNextQueueEntry } from
 import { dispatchWebhook } from '../lib/webhook.js'
 import { buildBookingIcs } from '../lib/ical.js'
 import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
-import { assertBookable, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, wasRescheduled } from '../lib/booking.js'
+import { assertBookable, assertNotInPast, assertWithinAdvanceWindow, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, wasRescheduled } from '../lib/booking.js'
 import { resolveBuildingTimezone, localDateStr, zonedWallClockToUtc } from '../lib/timezone.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { declineBallotEntry } from '../lib/ballot.js'
@@ -292,8 +292,9 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     const startsAt = new Date(result.data.startsAt)
     const endsAt = new Date(result.data.endsAt)
 
-    if (!isNotAlreadyElapsed(endsAt)) {
-      return reply.status(400).send({ error: { message: 'This time slot has already passed', code: 'ALREADY_ELAPSED' } })
+    const notPast = await assertNotInPast(prisma, assetId, { startsAt, endsAt })
+    if (!notPast.ok) {
+      return reply.status(notPast.status).send({ error: { message: notPast.message, code: notPast.code } })
     }
 
     // Centralised bookability gate (bookable / disabled / restricted / assigned / group access)
@@ -304,13 +305,9 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
 
     const isSuperAdmin = request.user.globalRole === GlobalRole.SUPER_ADMIN
 
-    if (!isSuperAdmin) {
-      const org = await prisma.organisation.findFirst({ select: { maxAdvanceBookingDays: true } })
-      if (!isWithinAdvanceBookingWindow(startsAt, org?.maxAdvanceBookingDays)) {
-        return reply.status(400).send({
-          error: { message: `Bookings cannot be made more than ${org?.maxAdvanceBookingDays} days in advance`, code: 'MAX_ADVANCE_EXCEEDED' },
-        })
-      }
+    const window = await assertWithinAdvanceWindow(prisma, request.user, { startsAt, endsAt })
+    if (!window.ok) {
+      return reply.status(window.status).send({ error: { message: window.message, code: window.code } })
     }
 
     const quota = await assertUnderBookingQuota(prisma, request.user.id, isSuperAdmin, !!guestName)
