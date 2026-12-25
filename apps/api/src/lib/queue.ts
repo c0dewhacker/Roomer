@@ -2137,8 +2137,10 @@ async function handleSendWeeklyReport(): Promise<void> {
   workingDays = workingDays || 1
 
   const bookingWhere = { startsAt: { gte: startDate, lte: endDate } }
-  const [confirmed, cancelled, noShowCount, uniqueBookers, bookableDesks, assignedDesks] = await Promise.all([
-    prisma.booking.count({ where: { ...bookingWhere, status: 'CONFIRMED' } }),
+  // A finished booking is COMPLETED within half an hour of ending, so nearly
+  // everything in a past week has that status rather than CONFIRMED.
+  const [booked, cancelled, noShowCount, uniqueBookers, bookableDesks, assignedDesks] = await Promise.all([
+    prisma.booking.count({ where: { ...bookingWhere, status: { in: ['CONFIRMED', 'COMPLETED'] } } }),
     prisma.booking.count({ where: { ...bookingWhere, status: 'CANCELLED' } }),
     prisma.booking.count({ where: { ...bookingWhere, status: 'CANCELLED', noShow: true } }),
     prisma.booking.findMany({
@@ -2152,7 +2154,7 @@ async function handleSendWeeklyReport(): Promise<void> {
   const manualCancelled = Math.max(0, cancelled - noShowCount)
   const activeDesks = bookableDesks + assignedDesks
   const totalCapacity = activeDesks * workingDays
-  const overallUtilisationPct = totalCapacity > 0 ? Math.round((confirmed / totalCapacity) * 100) : 0
+  const overallUtilisationPct = totalCapacity > 0 ? Math.round((booked / totalCapacity) * 100) : 0
   const rangeLabel = `${formatDate(startDate, tz)} – ${formatDate(endDate, tz)}`
 
   const admins = await prisma.user.findMany({
@@ -2163,7 +2165,7 @@ async function handleSendWeeklyReport(): Promise<void> {
 
   const stats = {
     rangeLabel,
-    totalBookings: confirmed,
+    totalBookings: booked,
     cancelledBookings: manualCancelled,
     noShowBookings: noShowCount,
     uniqueBookers: uniqueBookers.length,

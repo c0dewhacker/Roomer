@@ -20,3 +20,19 @@ export async function workingHoursSpanForBuilding(buildingId: string | null, cac
 }
 export function overlapHours(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date): number { const start = aStart > bStart ? aStart : bStart; const end = aEnd < bEnd ? aEnd : bEnd; return Math.max(0, (end.getTime() - start.getTime()) / 3600000) }
 export function countWorkingDays(start: Date, end: Date): number { let days = 0; const cursor = new Date(start); while (cursor <= end) { const day = cursor.getUTCDay(); if (day !== 0 && day !== 6) days++; cursor.setUTCDate(cursor.getUTCDate() + 1) } return days || 1 }
+
+/**
+ * The calendar months a date range touches, each clipped to the range. A range
+ * that ends today therefore measures the current month only up to today.
+ */
+export function monthsInRange(startDateStr: string, endDateStr: string): Array<{ startDateStr: string; endDateStr: string }> {
+  const months: Array<{ startDateStr: string; endDateStr: string }> = []
+  let start = startDateStr
+  while (start <= endDateStr) {
+    const [y, m] = start.split('-').map(Number)
+    const monthEnd = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+    months.push({ startDateStr: start, endDateStr: monthEnd < endDateStr ? monthEnd : endDateStr })
+    start = addDaysToDateStr(monthEnd, 1)
+  }
+  return months
+}
