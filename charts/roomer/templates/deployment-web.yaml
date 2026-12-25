@@ -37,7 +37,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "roomer.serviceAccountName" . }}
-      securityContext: {}
+      securityContext:
+        # uid 101 is the `nginx` user in the web image.
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
       initContainers:
         - name: wait-for-api
           image: busybox
@@ -48,16 +52,21 @@ spec:
               until wget -qO /dev/null http://{{ include "roomer.api.fullname" . }}:3001/health/ready; do
                 echo "waiting for api..."; sleep 2
               done
-          securityContext: {}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
       containers:
         - name: web
           image: {{ include "roomer.web.image" . }}
           imagePullPolicy: {{ .Values.web.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: 80
+              containerPort: 8080
               protocol: TCP
           env:
+            - name: LISTEN_PORT
+              value: "8080"
             - name: API_URL
               value: "http://{{ include "roomer.api.fullname" . }}:3001"
             - name: TRUSTED_PROXY_CIDRS
@@ -80,7 +89,10 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.web.resources | nindent 12 }}
-          securityContext: {}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

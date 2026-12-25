@@ -39,15 +39,15 @@ jobs:
       TEST_DATABASE_URL: postgresql://roomer_test:roomer_test@localhost:5432/roomer_test
       S3_TEST_ENDPOINT: http://localhost:9090
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.30.1
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -79,7 +79,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Template errors otherwise only surface at `helm upgrade` time, against
       # a live release. Helm ships on the ubuntu-latest runner image.
@@ -87,6 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           required="--set secrets.sessionSecret=$(openssl rand -hex 32) --set secrets.encryptionKey=$(openssl rand -hex 32)"
+          required="$required --set postgresql.auth.password=$(openssl rand -hex 32)"
           helm lint charts/roomer --strict $required
           while read -r name args; do
             echo "::group::render: $name"
@@ -101,6 +102,10 @@ jobs:
           s3-existing-secret --set storage.backend=s3 --set storage.s3.bucket=roomer --set storage.s3.existingSecret=obc-roomer
           s3-pod-identity --set storage.backend=s3 --set storage.s3.bucket=roomer --set serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/roomer
           EOF
+          # A new install must choose its own database password.
+          if helm template ci charts/roomer $required --set postgresql.auth.password= > /dev/null 2>&1; then
+            echo "::error::render should have failed: no database password"; exit 1
+          fi
           # Half-set or conflicting S3 credentials must fail at render time.
           while read -r name args; do
             if helm template ci charts/roomer $required --set storage.backend=s3 --set storage.s3.bucket=roomer $args > /dev/null 2>&1; then

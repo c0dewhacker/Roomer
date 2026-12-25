@@ -93,7 +93,7 @@ Database URL — resolved in priority order:
 */}}
 {{- define "roomer.databaseUrl" -}}
 {{- if .Values.postgresql.enabled }}
-{{- printf "postgresql://%s:%s@%s-postgresql:5432/%s" (.Values.postgresql.auth.username | urlquery) (.Values.postgresql.auth.password | urlquery) (include "roomer.fullname" .) (.Values.postgresql.auth.database | urlquery) }}
+{{- printf "postgresql://%s:%s@%s-postgresql:5432/%s" (.Values.postgresql.auth.username | urlquery) (include "roomer.postgresql.password" . | urlquery) (include "roomer.fullname" .) (.Values.postgresql.auth.database | urlquery) }}
 {{- else if .Values.secrets.databaseUrl }}
 {{- .Values.secrets.databaseUrl }}
 {{- else if .Values.config.dbHost }}
@@ -169,6 +169,26 @@ Name the chart 0.1.x Bitnami sub-chart gave its StatefulSet, Service and Secret
 
 {{- define "roomer.postgresql.secretName" -}}
 {{- printf "%s-postgres-auth" (include "roomer.fullname" .) }}
+{{- end }}
+
+{{/*
+Bundled database password: the value if set, otherwise the one already in the
+cluster — this chart's Secret, or the Bitnami one when upgrading from 0.1.x.
+Deliberately not generated: without cluster access (`helm template`, Argo CD) a
+new password on every render would lock the API out of its own database.
+*/}}
+{{- define "roomer.postgresql.password" -}}
+{{- $auth := .Values.postgresql.auth -}}
+{{- $password := $auth.password | default "" | toString -}}
+{{- if not $password -}}
+{{- $current := lookup "v1" "Secret" .Release.Namespace (include "roomer.postgresql.secretName" .) -}}
+{{- $password = dig "data" "POSTGRES_PASSWORD" "" ($current | default dict) | b64dec -}}
+{{- end -}}
+{{- if and (not $password) (eq (include "roomer.postgresql.needsMigration" .) "true") -}}
+{{- $legacy := lookup "v1" "Secret" .Release.Namespace ($auth.existingSecret | default (include "roomer.postgresql.legacyName" .)) -}}
+{{- $password = dig "data" "password" "" ($legacy | default dict) | b64dec -}}
+{{- end -}}
+{{- required "postgresql.auth.password is required (new install: generate with openssl rand -hex 32; existing install that never set one: it is \"roomer\", see \"Upgrading to chart 0.4.0\" in the README)" $password -}}
 {{- end }}
 
 {{- define "roomer.postgresql.image" -}}

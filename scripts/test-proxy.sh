@@ -16,6 +16,7 @@ docker run --rm -d \
   --name "$container_name" \
   --add-host host.docker.internal:host-gateway \
   -p 19092:80 \
+  -e LISTEN_PORT=80 \
   -e API_URL=http://host.docker.internal:19091 \
   --mount type=bind,source=/dev/null,target=/etc/nginx/snippets/realip.conf \
   -v "$PWD/apps/web/nginx.conf:/etc/nginx/templates/default.conf.template:ro" \
