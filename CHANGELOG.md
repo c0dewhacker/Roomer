@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.3](https://github.com/c0dewhacker/Roomer/compare/v1.5.2...v1.5.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* harden accounts, sign-in, booking history and deployment defaults ([f2ee461](https://github.com/c0dewhacker/Roomer/commit/f2ee461d09e5e48d34d95d73acae1560528f26c7))
+
 ## [1.5.2](https://github.com/c0dewhacker/Roomer/compare/v1.5.1...v1.5.2) (2026-12-25)
 
 
