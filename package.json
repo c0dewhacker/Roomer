@@ -11,13 +11,13 @@
     "test": "turbo test"
   },
   "devDependencies": {
-    "@eslint-react/eslint-plugin": "^5.30.8",
-    "eslint": "^10.16.0",
+    "@eslint-react/eslint-plugin": "^5.30.9",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "turbo": "^2.11.13",
+    "turbo": "^2.11.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.76.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -42,7 +42,8 @@
       "nanoid": "^3.3.18",
       "deepmerge-ts": "^8.0.0",
       "browserslist": "^4.28.7",
-      "mysql2": "^3.23.1",
+      "mysql2": "^3.25.0",
+      "semver@7": "^7.8.6",
       "workbox-build>glob": "^14.0.7"
     }
   }
