@@ -18,7 +18,7 @@ import { getBuildingAdminUserIds } from '../middleware/requireRole.js'
 import { sendPushNotification } from './push.js'
 import { recordAuditLog } from './audit.js'
 import { checkGroupAccess } from '../routes/groups.js'
-import { PUSH_ELIGIBLE_TYPES, PUSH_URL_KEYS, CLAIM_DEADLINE_MS, CLAIM_WARNING_WINDOW_MS, FLOOR_NOTIFICATION_LOCK_CLASS } from './queue-config.js'
+import { PUSH_ELIGIBLE_TYPES, PUSH_URL_KEYS, claimDeadlineFor, CLAIM_WARNING_WINDOW_MS, FLOOR_NOTIFICATION_LOCK_CLASS } from './queue-config.js'
 
 // Types worth interrupting someone's phone for — the rest stay in-app/email
 // only. Scoped per the #76 phase-2 design discussion: the 3 originally named
@@ -69,7 +69,8 @@ export async function promoteNextQueueEntry(
     })
     if (!next) return null
 
-    const claimDeadline = new Date(Date.now() + CLAIM_DEADLINE_MS)
+    const org = await tx.organisation.findFirst({ select: { queueClaimWindowHours: true } })
+    const claimDeadline = claimDeadlineFor(next, org?.queueClaimWindowHours ?? 4)
     await tx.queueEntry.update({
       where: { id: next.id },
       data: { status: 'PROMOTED', claimDeadline, claimToken: randomUUID() },
@@ -363,8 +364,7 @@ export async function cancelQueueEntry(
  * cancelFutureBookingsForAssets's own doc comment), so without this a hard
  * asset delete (assets.ts DELETE /:id) silently destroys every waiting-list
  * entry on it with no status transition at all: a WAITING entry never
- * becomes CANCELLED, and a PROMOTED entry holding a live claimToken (up to
- * CLAIM_DEADLINE_MS left to claim) simply vanishes mid-window — a later
+ * becomes CANCELLED, and a PROMOTED entry holding a live claimToken simply vanishes mid-window — a later
  * POST /queue/:id/claim or /queue/claim-by-token just 404s with no
  * indication the desk was deleted out from under them. Must be called
  * before the asset delete, same as cancelFutureBookingsForAssets.
