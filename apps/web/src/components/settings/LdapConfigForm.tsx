@@ -249,7 +249,7 @@ export function LdapConfigForm({
               onChange={(e) => setTlsEnabled(e.target.checked)}
               className="h-4 w-4 rounded border-border"
             />
-            <span className="text-xs font-medium">Use TLS (ldaps://)</span>
+            <span className="text-xs font-medium">Use TLS</span>
           </label>
           {tlsEnabled && (
             <label className="flex items-center gap-2 cursor-pointer">
@@ -263,6 +263,13 @@ export function LdapConfigForm({
             </label>
           )}
         </div>
+        {url.startsWith('ldap://') && (
+          <p className="sm:col-span-2 text-[11px] text-muted-foreground">
+            {tlsEnabled
+              ? 'An ldap:// connection is encrypted with STARTTLS. Sign-in and sync fail if the server does not support it.'
+              : 'Passwords are sent to this ldap:// server unencrypted. Turn on TLS or use an ldaps:// address.'}
+          </p>
+        )}
         {tlsEnabled && !tlsRejectUnauthorized && (
           <div className="rounded-md border border-amber-200 bg-amber-50 dark:bg-amber-950/20 dark:border-amber-800 px-3 py-2 flex items-start gap-2 text-xs text-amber-700 dark:text-amber-400">
             <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
