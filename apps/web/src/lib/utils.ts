@@ -59,6 +59,12 @@ export function formatDateRange(start: Date | string, end: Date | string, timeZo
   return `${format(s, getDateFormat())} ${format(s, 'HH:mm')} – ${format(e, getDateFormat())} ${format(e, 'HH:mm')}`
 }
 
+/** Just the clock times, for a slot on a day that is already on screen. */
+export function formatTimeRange(slot: { startsAt: string; endsAt: string }, timeZone?: string): string {
+  const time = (iso: string) => format(zoned(new Date(iso), timeZone), 'HH:mm')
+  return `${time(slot.startsAt)} – ${time(slot.endsAt)}`
+}
+
 export function formatRelative(date: Date | string): string {
   const d = typeof date === 'string' ? new Date(date) : date
   return formatDistance(d, new Date(), { addSuffix: true })

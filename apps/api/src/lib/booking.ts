@@ -182,6 +182,16 @@ export async function resolveRequiresApproval(client: Prisma.TransactionClient, 
   )
 }
 
+/**
+ * A pending occurrence of a recurring series is normally decided together with
+ * the rest of the series. One that was confirmed and then moved is its own
+ * decision. Only a time change bumps icsSequence, and a pending booking cannot
+ * be moved, so a pending booking above 0 was sent back by a reschedule.
+ */
+export function wasRescheduled(booking: { icsSequence: number }): boolean {
+  return booking.icsSequence > 0
+}
+
 export type BookabilityResult =
   | { ok: true }
   | { ok: false; status: number; code: string; message: string }

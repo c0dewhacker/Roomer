@@ -77,8 +77,10 @@ export function useUpdateBooking() {
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: Partial<{ startsAt: string; endsAt: string; notes: string }> }) =>
       bookingsApi.update(id, body),
-    onSuccess: () => {
-      toast.success('Booking updated')
+    onSuccess: (res) => {
+      toast.success(res.data.status === 'PENDING_APPROVAL'
+        ? 'Booking moved. The new time is waiting for approval.'
+        : 'Booking updated')
       qc.invalidateQueries({ queryKey: ['bookings'] })
       // Same staleness gap as useCancelBooking above — rescheduling frees
       // the old slot and occupies a new one, both of which affect floor
@@ -146,8 +148,10 @@ export function useClaimDesk() {
 
   return useMutation({
     mutationFn: (queueEntryId: string) => queueApi.claim(queueEntryId),
-    onSuccess: () => {
-      toast.success('Desk claimed! Booking confirmed.')
+    onSuccess: (res) => {
+      toast.success(res.data.booking.status === 'PENDING_APPROVAL'
+        ? 'Desk reserved. Your booking is waiting for approval.'
+        : 'Desk claimed! Booking confirmed.')
       qc.invalidateQueries({ queryKey: ['queue'] })
       qc.invalidateQueries({ queryKey: ['bookings'] })
       qc.invalidateQueries({ queryKey: ['floors'] })
@@ -169,6 +173,8 @@ export function useMakeAvailable() {
         toast.info('No one is queued for this desk right now.')
       } else if (action === 'auto_confirmed') {
         toast.success('Booking confirmed automatically for the person in queue.')
+      } else if (action === 'pending_approval') {
+        toast.success('Desk reserved for the person in queue. Their booking is waiting for approval.')
       } else {
         toast.success('The next person in the queue has been notified and has a limited time to claim the desk.')
       }

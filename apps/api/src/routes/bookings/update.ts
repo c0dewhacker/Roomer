@@ -4,6 +4,7 @@ import { prisma } from '../../lib/prisma.js'
 import { updateBookingSchema, GlobalRole, NotificationType } from '@roomer/shared'
 import { requireAuth } from '../../middleware/requireAuth.js'
 import { enqueueNotification, promoteNextQueueEntry } from '../../lib/queue.js'
+import { notifyApprovers, resolveApprovalGate } from '../../lib/approval.js'
 import { dispatchWebhook } from '../../lib/webhook.js'
 import { checkGroupAccess } from '../groups.js'
 import { assertBookable, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation } from '../../lib/booking.js'
@@ -118,6 +119,13 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
       }
     }
 
+    // An approver signed off on a particular slot, so moving outside it needs a
+    // new decision. Shortening the booking stays within what was approved. Only
+    // a super admin can move someone else's booking, and since they can approve
+    // it too, their change counts as the approval.
+    const leavesApprovedSlot = newStartsAt < booking.startsAt || newEndsAt > booking.endsAt
+    const movedByApprover = booking.userId !== request.user.id
+
     let updated: Prisma.BookingGetPayload<{ omit: { guestCheckInToken: true } }>
     try {
       updated = await prisma.$transaction(async (tx) => {
@@ -154,6 +162,13 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
           throw new BookingConflictError('ZONE_GROUP_CONFLICT', 'You already have a booking in the same zone group for this time')
         }
 
+        const approval = leavesApprovedSlot ? await resolveApprovalGate(tx, booking.assetId) : null
+        const approvalChange = approval?.status !== 'PENDING_APPROVAL'
+          ? {}
+          : movedByApprover
+            ? { approvedAt: new Date(), approvedByUserId: request.user.id }
+            : { ...approval, approvedAt: null, approvedByUserId: null }
+
         return updateUnchangedBooking(tx, booking, {
           // Never echo the guest check-in credential back to the client —
           // same reasoning as every other client-facing booking response
@@ -168,6 +183,7 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
             // has nothing calendar-relevant to re-send, so it shouldn't move
             // the sequence a client would use to judge "is this newer".
             ...(timeChanged ? { icsSequence: { increment: 1 } } : {}),
+            ...approvalChange,
           },
         })
       })
@@ -182,14 +198,14 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
       throw err
     }
 
-    dispatchWebhook('booking.modified', { id: updated.id, userId: updated.userId, assetId: updated.assetId, startsAt: updated.startsAt, endsAt: updated.endsAt }).catch(() => {})
+    dispatchWebhook('booking.modified', { id: updated.id, userId: updated.userId, assetId: updated.assetId, startsAt: updated.startsAt, endsAt: updated.endsAt, status: updated.status }).catch(() => {})
     await recordAuditLog(prisma, {
       actorId: request.user.id,
       action: 'booking.modified',
       resourceType: 'Booking',
       resourceId: id,
-      before: { startsAt: booking.startsAt, endsAt: booking.endsAt, notes: booking.notes, attendeeCount: booking.attendeeCount },
-      after: { startsAt: updated.startsAt, endsAt: updated.endsAt, notes: updated.notes, attendeeCount: updated.attendeeCount },
+      before: { startsAt: booking.startsAt, endsAt: booking.endsAt, notes: booking.notes, attendeeCount: booking.attendeeCount, status: booking.status },
+      after: { startsAt: updated.startsAt, endsAt: updated.endsAt, notes: updated.notes, attendeeCount: updated.attendeeCount, status: updated.status },
       ipAddress: request.ip,
     }, request.log)
 
@@ -200,7 +216,11 @@ export async function bookingUpdateRoutes(fastify: FastifyInstance): Promise<voi
     // invite to — Roomer showed the new time, their calendar still showed the
     // old one, with no notice either changed. Skipped for a notes-only edit,
     // since there's nothing calendar-relevant to re-send.
-    if (timeChanged) {
+    // A move that needs a new approval goes to the approvers instead. Approving
+    // it sends the booker (and any guest) the updated invite.
+    if (updated.status === 'PENDING_APPROVAL') {
+      await notifyApprovers(updated)
+    } else if (timeChanged) {
       await enqueueNotification({
         type: NotificationType.BOOKING_CONFIRMED,
         userId: updated.userId,

@@ -106,6 +106,10 @@ function issueSsoToken(reply: FastifyReply, user: User, redirectPath = '/booking
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
+// Per IP, so it has to fit an office signing in through one address. The
+// identity provider checks the credentials, so there is no password to guess.
+const SSO_RATE_LIMIT = { max: 300, timeWindow: '15 minutes' }
+
 export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.addHook('onRoute', (route) => { route.schema = { tags: ['Auth'], ...route.schema } })
 
@@ -145,7 +149,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   // GET /auth/oidc/authorize — redirect to IdP
   // The session is used exclusively to store the short-lived OIDC state/nonce
   // parameters needed to validate the callback. It is NOT used for user auth.
-  fastify.get('/oidc/authorize', { config: { rateLimit: { max: 20, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  fastify.get('/oidc/authorize', { config: { rateLimit: SSO_RATE_LIMIT } }, async (request, reply) => {
     const config = await getOidcClientConfig()
     const cfg = await getOidcConfig()
     if (!config || !cfg) {
@@ -175,7 +179,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   })
 
   // GET /auth/oidc/callback — receive code from IdP, issue JWT
-  fastify.get('/oidc/callback', { config: { rateLimit: { max: 20, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  fastify.get('/oidc/callback', { config: { rateLimit: SSO_RATE_LIMIT } }, async (request, reply) => {
     const config = await getOidcClientConfig()
     const cfg = await getOidcConfig()
 
@@ -274,7 +278,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   // ─── SAML ──────────────────────────────────────────────────────────────────
 
   // GET /auth/saml/authorize — redirect to IdP (HTTP-Redirect binding)
-  fastify.get('/saml/authorize', { config: { rateLimit: { max: 20, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  fastify.get('/saml/authorize', { config: { rateLimit: SSO_RATE_LIMIT } }, async (request, reply) => {
     const cfg = await getSamlConfig()
     if (!cfg) {
       return reply.redirect(`${env.APP_URL}/login?error=saml_not_configured`)
@@ -292,7 +296,7 @@ export async function enterpriseAuthRoutes(fastify: FastifyInstance): Promise<vo
   })
 
   // POST /auth/saml/callback — receive assertion from IdP, issue JWT
-  fastify.post('/saml/callback', { config: { rateLimit: { max: 20, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  fastify.post('/saml/callback', { config: { rateLimit: SSO_RATE_LIMIT } }, async (request, reply) => {
     const cfg = await getSamlConfig()
     if (!cfg) {
       return reply.redirect(`${env.APP_URL}/login?error=saml_not_configured`)

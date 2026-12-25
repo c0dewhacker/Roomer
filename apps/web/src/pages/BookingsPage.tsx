@@ -70,14 +70,23 @@ function EditBookingDialog({
   const [startsAt, setStartsAt] = useState(toDatetimeLocalValue(booking.startsAt, timeZone))
   const [endsAt, setEndsAt] = useState(toDatetimeLocalValue(booking.endsAt, timeZone))
   const [notes, setNotes] = useState(booking.notes ?? '')
+  // The inputs only hold whole minutes, so an untouched time is left out rather
+  // than sent back rounded, which would count as a reschedule.
+  const startChanged = startsAt !== toDatetimeLocalValue(booking.startsAt, timeZone)
+  const endChanged = endsAt !== toDatetimeLocalValue(booking.endsAt, timeZone)
+  // Mirrors the API: only a move outside the approved slot needs a new approval.
+  const needsApproval = !!booking.requiresApproval && (
+    (startChanged && !!startsAt && fromDatetimeLocalValue(startsAt, timeZone) < new Date(booking.startsAt))
+    || (endChanged && !!endsAt && fromDatetimeLocalValue(endsAt, timeZone) > new Date(booking.endsAt))
+  )
 
   function handleSave() {
     update.mutate(
       {
         id: booking.id,
         body: {
-          startsAt: fromDatetimeLocalValue(startsAt, timeZone).toISOString(),
-          endsAt: fromDatetimeLocalValue(endsAt, timeZone).toISOString(),
+          startsAt: startChanged ? fromDatetimeLocalValue(startsAt, timeZone).toISOString() : undefined,
+          endsAt: endChanged ? fromDatetimeLocalValue(endsAt, timeZone).toISOString() : undefined,
           notes: notes || undefined,
         },
       },
@@ -112,6 +121,11 @@ function EditBookingDialog({
             <Label htmlFor="edit-notes">Notes</Label>
             <Textarea id="edit-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Optional" className="mt-1.5 resize-none" />
           </div>
+          {needsApproval && (
+            <p className="text-xs text-amber-600 bg-amber-50 rounded-md p-2">
+              The new time needs approval. Saving gives up your current slot, and if the request is declined the booking is cancelled.
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={update.isPending}>Cancel</Button>

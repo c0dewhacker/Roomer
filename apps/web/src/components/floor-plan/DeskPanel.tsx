@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { format, startOfDay, addWeeks } from 'date-fns'
-import { formatDateTime, zonedWallClockToUtc } from '@/lib/utils'
+import { formatDateTime, formatTimeRange, toDatetimeLocalValue, zonedWallClockToUtc } from '@/lib/utils'
 import { MapPin, Clock, Users, CheckCircle, XCircle, AlertCircle, Shield, UserPlus, UserMinus, ChevronDown, ChevronUp, Pencil, X, Repeat, Star } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
@@ -33,7 +33,7 @@ import { getDateFormat } from '@/lib/dateFormat'
 import { useAuthStore } from '@/stores/auth'
 import { assetsApi, usersApi, settingsApi, recurringBookingsApi } from '@/lib/api'
 import type { AssetWithStatus } from '@/types'
-import { WEEKDAYS, type TimePreset } from './desk-panel-model'
+import { WEEKDAYS, presetTimes, type TimePreset } from './desk-panel-model'
 
 interface DeskPanelProps {
   desk: AssetWithStatus | null
@@ -683,16 +683,17 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const getRecurringTimes = (): { startTime: string; endTime: string } => {
-    if (timePreset === 'full') return { startTime: '00:00', endTime: '23:59' }
-    if (timePreset === 'am') return { startTime: '08:00', endTime: '13:00' }
-    if (timePreset === 'pm') return { startTime: '13:00', endTime: '18:00' }
-    return { startTime: customStart, endTime: customEnd }
+  // One mapping for one-off, recurring and queue requests alike.
+  const timesFor = (preset: TimePreset) =>
+    presetTimes(preset, desk?.workingHours, { start: customStart, end: customEnd })
+  const presetLabel = (preset: Exclude<TimePreset, 'custom'>, name: string) => {
+    const { start, end } = timesFor(preset)
+    return `${name} (${start} – ${end})`
   }
 
   const createRecurring = useMutation({
     mutationFn: () => {
-      const { startTime, endTime } = getRecurringTimes()
+      const { start: startTime, end: endTime } = timesFor(timePreset)
 
       // startTime/endTime/firstDate/dayOfWeek are sent as plain wall-clock
       // values, unconverted — the API now interprets them as local time in
@@ -725,6 +726,23 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     },
     onError: (err: Error) => toast.error(err.message),
   })
+
+  // "Full Day" cannot work on a part-booked desk, so start from the first free
+  // slot instead, and go back to the default on the next desk.
+  const firstFree = desk?.bookingStatus === 'partial' ? desk.freeSlots?.[0] : undefined
+  const suggestedStart = firstFree && toDatetimeLocalValue(firstFree.startsAt, desk?.resolvedTimezone ?? 'UTC').slice(11)
+  const suggestedEnd = firstFree && toDatetimeLocalValue(firstFree.endsAt, desk?.resolvedTimezone ?? 'UTC').slice(11)
+  useEffect(() => {
+    if (!suggestedStart || !suggestedEnd) return
+    setTimePreset('custom')
+    setCustomStart(suggestedStart)
+    setCustomEnd(suggestedEnd)
+    return () => {
+      setTimePreset('full')
+      setCustomStart('09:00')
+      setCustomEnd('17:00')
+    }
+  }, [desk?.id, suggestedStart, suggestedEnd])
 
   // Computed before the `if (!desk) return null` below — hooks can't be
   // called conditionally, so myQueueEntry/the claim-deadline tick have to
@@ -773,26 +791,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     const tz = desk?.resolvedTimezone ?? 'UTC'
     const startYmd = { y: date.getFullYear(), m: date.getMonth() + 1, d: date.getDate() }
     const endYmd = { y: endDate.getFullYear(), m: endDate.getMonth() + 1, d: endDate.getDate() }
-    if (timePreset === 'full') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 0, 0, tz),
-        end: zonedWallClockToUtc(endYmd.y, endYmd.m, endYmd.d, 23, 59, tz),
-      }
-    }
-    if (timePreset === 'am') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 8, 0, tz),
-        end: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 13, 0, tz),
-      }
-    }
-    if (timePreset === 'pm') {
-      return {
-        start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 13, 0, tz),
-        end: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, 18, 0, tz),
-      }
-    }
-    const [sh, sm] = customStart.split(':').map(Number)
-    const [eh, em] = customEnd.split(':').map(Number)
+    const { start, end } = timesFor(timePreset)
+    const [sh, sm] = start.split(':').map(Number)
+    const [eh, em] = end.split(':').map(Number)
     return {
       start: zonedWallClockToUtc(startYmd.y, startYmd.m, startYmd.d, sh, sm, tz),
       end: zonedWallClockToUtc(endYmd.y, endYmd.m, endYmd.d, eh, em, tz),
@@ -866,6 +867,7 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
 
   const statusLabel: Record<string, string> = {
     available: 'Available',
+    partial: 'Part booked',
     mine: 'Your booking',
     mine_pending: 'Pending approval',
     booked: 'Booked',
@@ -879,6 +881,7 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
 
   const statusVariant: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
     available: 'default',
+    partial: 'secondary',
     mine: 'secondary',
     mine_pending: 'outline',
     booked: 'destructive',
@@ -889,6 +892,46 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
     promoted: 'default',
     zone_conflict: 'outline',
   }
+
+  // Times someone else already holds can only be queued for.
+  const wantsTakenTime = desk.bookingStatus === 'partial' && !isRecurring && (() => {
+    const { start, end } = getBookingTimes()
+    return (desk.busySlots ?? []).some((b) => new Date(b.startsAt) < end && new Date(b.endsAt) > start)
+  })()
+
+  const cancelOthersBooking = canManageDesk && desk.currentBooking && (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={cancelBooking.isPending}
+          className="w-full"
+        >
+          <XCircle className="mr-2 h-4 w-4" />
+          {cancelBooking.isPending ? 'Cancelling…' : 'Cancel this booking'}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Cancel this booking?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Cancel {desk.currentBooking.bookerName ? <><strong>{desk.currentBooking.bookerName}</strong>'s</> : 'this'} booking for <strong>{desk.name}</strong>?
+            This action cannot be undone. Anyone in the queue will be notified.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep booking</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => cancelBooking.mutate(desk.currentBooking!.id)}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            Cancel booking
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 
   const needsAllowList = desk.rawBookingStatus === 'RESTRICTED' || desk.rawBookingStatus === 'ASSIGNED'
 
@@ -1009,8 +1052,23 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
               </div>
             )}
 
-            {desk.bookingStatus === 'available' && (
+            {(desk.bookingStatus === 'available' || desk.bookingStatus === 'partial') && (
               <div className="space-y-4">
+                {desk.bookingStatus === 'partial' && (
+                  <div className="rounded-md border bg-muted/40 p-3 space-y-1 text-xs">
+                    <p className="text-sm font-medium">Booked for part of the day</p>
+                    {(desk.busySlots ?? []).map((b) => (
+                      <p key={b.startsAt} className="text-muted-foreground">
+                        {formatTimeRange(b, desk.resolvedTimezone)}{b.bookerName ? ` · ${b.bookerName}` : ''}
+                      </p>
+                    ))}
+                    <p className="font-medium text-green-700">
+                      Free {(desk.freeSlots ?? []).map((f) => formatTimeRange(f, desk.resolvedTimezone)).join(', ')}
+                    </p>
+                  </div>
+                )}
+                {desk.bookingStatus === 'partial' && cancelOthersBooking}
+
                 {/* End date — hidden when recurring (recurring uses its own "Repeat until" date) */}
                 {!isRecurring && (
                   <div>
@@ -1043,9 +1101,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day (all day)</SelectItem>
-                      <SelectItem value="am" disabled={isMultiDay && !isRecurring}>Morning (08:00 – 13:00)</SelectItem>
-                      <SelectItem value="pm" disabled={isMultiDay && !isRecurring}>Afternoon (13:00 – 18:00)</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am" disabled={isMultiDay && !isRecurring}>{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm" disabled={isMultiDay && !isRecurring}>{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom time</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1208,27 +1266,39 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                   </p>
                 )}
 
-                <Button
-                  onClick={isRecurring ? () => createRecurring.mutate() : handleBook}
-                  disabled={
-                    isRecurring
-                      ? createRecurring.isPending || !recurringLastDate
-                      : createBooking.isPending || (isGuestBooking && (!guestName.trim() || !guestEmail.trim()))
-                  }
-                  className="w-full"
-                >
-                  <CheckCircle className="mr-2 h-4 w-4" />
-                  {(isRecurring ? createRecurring : createBooking).isPending
-                    ? (desk.requiresApproval ? 'Requesting…' : 'Booking…')
-                    : desk.requiresApproval
-                      ? (isRecurring ? `Request recurring ${categoryName}` : `Request ${categoryName}`)
-                      : isRecurring
-                        ? `Book recurring ${categoryName}`
-                        : isGuestBooking
-                          ? `Book ${categoryName} for visitor`
-                          : `Book ${categoryName}`
-                  }
-                </Button>
+                {wantsTakenTime ? (
+                  <>
+                    <p className="text-xs text-amber-600 bg-amber-50 rounded-md p-2">
+                      Someone has part of this time. Pick a free slot to book now, or join the queue for these hours.
+                    </p>
+                    <Button onClick={handleJoinQueue} disabled={joinQueue.isPending} className="w-full">
+                      <Users className="mr-2 h-4 w-4" />
+                      {joinQueue.isPending ? 'Joining…' : 'Join Queue'}
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    onClick={isRecurring ? () => createRecurring.mutate() : handleBook}
+                    disabled={
+                      isRecurring
+                        ? createRecurring.isPending || !recurringLastDate
+                        : createBooking.isPending || (isGuestBooking && (!guestName.trim() || !guestEmail.trim()))
+                    }
+                    className="w-full"
+                  >
+                    <CheckCircle className="mr-2 h-4 w-4" />
+                    {(isRecurring ? createRecurring : createBooking).isPending
+                      ? (desk.requiresApproval ? 'Requesting…' : 'Booking…')
+                      : desk.requiresApproval
+                        ? (isRecurring ? `Request recurring ${categoryName}` : `Request ${categoryName}`)
+                        : isRecurring
+                          ? `Book recurring ${categoryName}`
+                          : isGuestBooking
+                            ? `Book ${categoryName} for visitor`
+                            : `Book ${categoryName}`
+                    }
+                  </Button>
+                )}
               </div>
             )}
 
@@ -1308,39 +1378,7 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                   </p>
                 </div>
 
-                {canManageDesk && desk.currentBooking && (
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={cancelBooking.isPending}
-                        className="w-full"
-                      >
-                        <XCircle className="mr-2 h-4 w-4" />
-                        {cancelBooking.isPending ? 'Cancelling…' : 'Cancel this booking'}
-                      </Button>
-                    </AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>Cancel this booking?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                          Cancel {desk.currentBooking.bookerName ? <><strong>{desk.currentBooking.bookerName}</strong>'s</> : 'this'} booking for <strong>{desk.name}</strong>?
-                          This action cannot be undone. Anyone in the queue will be notified.
-                        </AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>Keep booking</AlertDialogCancel>
-                        <AlertDialogAction
-                          onClick={() => cancelBooking.mutate(desk.currentBooking!.id)}
-                          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                        >
-                          Cancel booking
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                )}
+                {cancelOthersBooking}
 
                 <div>
                   <Label className="text-sm font-medium">Time preference</Label>
@@ -1352,9 +1390,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day</SelectItem>
-                      <SelectItem value="am">Morning</SelectItem>
-                      <SelectItem value="pm">Afternoon</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am">{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm">{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1482,9 +1520,9 @@ export function DeskPanel({ desk, date, floorId: _floorId, floorZones = [], onCl
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="full">Full Day</SelectItem>
-                      <SelectItem value="am">Morning</SelectItem>
-                      <SelectItem value="pm">Afternoon</SelectItem>
+                      <SelectItem value="full">{presetLabel('full', 'Full Day')}</SelectItem>
+                      <SelectItem value="am">{presetLabel('am', 'Morning')}</SelectItem>
+                      <SelectItem value="pm">{presetLabel('pm', 'Afternoon')}</SelectItem>
                       <SelectItem value="custom">Custom</SelectItem>
                     </SelectContent>
                   </Select>

@@ -9,7 +9,8 @@ import { saveFloorPlan, deleteFile, openStoredFile, readStoredFile } from '../li
 import { checkGroupAccess } from './groups.js'
 import { cancelFutureBookingsForFloors, cancelQueueEntriesForFloors } from '../lib/queue.js'
 import { recordAuditLog } from '../lib/audit.js'
-import { zonedWallClockToUtc } from '../lib/timezone.js'
+import { freeSlots } from '../lib/availability.js'
+import { fullDayHours, fullDayWindow, resolveWorkingHours, zonedWallClockToUtc } from '../lib/timezone.js'
 import { z } from 'zod'
 
 /**
@@ -786,7 +787,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
     // available when it's actually booked that evening — and misattributes
     // it to the 16th instead when that day is queried.
     const [floorForTz, orgForTz] = await Promise.all([
-      prisma.floor.findUnique({ where: { id }, select: { building: { select: { timezone: true } } } }),
+      prisma.floor.findUnique({ where: { id }, select: { buildingId: true, building: { select: { timezone: true } } } }),
       prisma.organisation.findFirst({ select: { defaultTimezone: true } }),
     ])
     if (!floorForTz) {
@@ -794,6 +795,11 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
     }
     const [year, month, day] = date.split('-').map(Number)
     const availabilityTimezone = floorForTz.building?.timezone ?? orgForTz?.defaultTimezone ?? 'UTC'
+    // Reported to the client so its "Full Day" matches the building's hours.
+    const workingHours = await resolveWorkingHours(prisma, floorForTz.buildingId)
+    const fullDay = fullDayHours(workingHours)
+    const workingDay = fullDayWindow(year, month, day, availabilityTimezone, workingHours)
+    const now = new Date()
     const dayStart = zonedWallClockToUtc(year, month, day, 0, 0, availabilityTimezone)
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000 - 1)
     // The requested date's own weekday, independent of dayStart — for a
@@ -919,7 +925,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
       }
     }
 
-    type AvailabilityStatus = 'available' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
+    type AvailabilityStatus = 'available' | 'partial' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
 
     // Build a map of assetId → count of WAITING queue entries for the requested period
     const allAssetIds = mergedZones.flatMap((z) => z.assets.map((a) => a.id))
@@ -928,9 +934,8 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
         assetId: { in: allAssetIds }, releasePending: true,
         booking: { startsAt: { lt: dayEnd }, endsAt: { gt: dayStart } },
       },
-      select: { assetId: true },
+      select: { assetId: true, booking: { select: { startsAt: true, endsAt: true } } },
     })
-    const heldAssetIds = new Set(heldPlaces.map((place) => place.assetId))
     const queueDepthRows = await prisma.queueEntry.groupBy({
       by: ['assetId'],
       where: {
@@ -957,7 +962,15 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
     const zones = mergedZones.map((zone) => {
       const assets = zone.assets.map((asset) => {
         const myBooking = asset.bookings.find((b) => b.userId === currentUserId)
-        const othersBookings = asset.bookings.filter((b) => b.userId !== currentUserId)
+        const othersBookings = asset.bookings
+          .filter((b) => b.userId !== currentUserId)
+          .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+        const busySlots = [
+          ...othersBookings.map((b) => ({ startsAt: b.startsAt, endsAt: b.endsAt, bookerName: b.user?.displayName ?? null })),
+          // Ballot places held for a manual release are taken but have no booker.
+          ...heldPlaces.flatMap((p) => p.assetId === asset.id && p.booking ? [{ ...p.booking, bookerName: null }] : []),
+        ]
+        const openSlots = busySlots.length > 0 ? freeSlots(workingDay, busySlots, now) : []
         const myQueueEntry = asset.queueEntries[0] ?? null
         const isOnAllowList = asset.allowList.some((a) => a.userId === currentUserId)
         const isAssignedUser = asset.userAssignments.some((ua) => ua.user.id === currentUserId)
@@ -975,14 +988,6 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           bookingStatus = 'disabled'
         } else if (myBooking) {
           bookingStatus = myBooking.status === 'PENDING_APPROVAL' ? 'mine_pending' : 'mine'
-        } else if (othersBookings.length > 0 || heldAssetIds.has(asset.id)) {
-          if (myQueueEntry?.status === 'PROMOTED') {
-            bookingStatus = 'promoted'
-          } else if (myQueueEntry?.status === 'WAITING') {
-            bookingStatus = 'queued'
-          } else {
-            bookingStatus = 'booked'
-          }
         } else if (
           (asset.bookingStatus === 'ASSIGNED' || asset.userAssignments.length > 0) &&
           !isAssignedUser &&
@@ -1005,6 +1010,18 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
           bookingStatus = 'restricted'
         } else {
           bookingStatus = 'available'
+        }
+
+        // Someone else has part or all of the day. The desk stays bookable for
+        // the hours still free, but only to people who could book it anyway.
+        if (busySlots.length > 0 && !myBooking && bookingStatus !== 'disabled') {
+          if (myQueueEntry?.status === 'PROMOTED') {
+            bookingStatus = 'promoted'
+          } else if (myQueueEntry?.status === 'WAITING') {
+            bookingStatus = 'queued'
+          } else {
+            bookingStatus = bookingStatus === 'available' && openSlots.length > 0 ? 'partial' : 'booked'
+          }
         }
 
         // Zone group conflict: asset is available but user already has a booking in the same zone group
@@ -1057,6 +1074,8 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
             : othersBookings[0]
             ? { id: othersBookings[0].id, userId: othersBookings[0].userId, startsAt: othersBookings[0].startsAt, endsAt: othersBookings[0].endsAt, attendeeCount: othersBookings[0].attendeeCount, bookerName: othersBookings[0].user?.displayName }
             : null,
+          busySlots,
+          freeSlots: openSlots,
           bookedBy: othersBookings.map((b) => ({ userId: b.userId, displayName: b.user?.displayName ?? 'Unknown' })),
           myQueueEntry,
           queueDepth: queueDepthByAsset.get(asset.id) ?? 0,
@@ -1072,7 +1091,7 @@ export async function floorRoutes(fastify: FastifyInstance): Promise<void> {
       }
     })
 
-    return reply.status(200).send({ data: { floorId: floor.id, date, zones, resolvedTimezone } })
+    return reply.status(200).send({ data: { floorId: floor.id, date, zones, resolvedTimezone, workingHours: { ...fullDay, enforce: workingHours.enforce } } })
   })
 }
 

@@ -4,7 +4,7 @@ export type BookableStatus = 'OPEN' | 'RESTRICTED' | 'ASSIGNED' | 'DISABLED'
 export type DeskStatus = BookableStatus
 export type BookingStatus = 'CONFIRMED' | 'BALLOT_OFFERED' | 'CANCELLED' | 'COMPLETED' | 'PENDING_APPROVAL'
 export type QueueEntryStatus = 'WAITING' | 'PROMOTED' | 'CLAIMED' | 'EXPIRED' | 'CANCELLED'
-export type AssetBookingStatus = 'available' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
+export type AssetBookingStatus = 'available' | 'partial' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
 /** @deprecated Use AssetBookingStatus instead */
 export type DeskBookingStatus = AssetBookingStatus
 export type ResourceRoleType = 'FLOOR_MANAGER' | 'BUILDING_ADMIN'
@@ -150,11 +150,23 @@ export interface Asset {
 /** @deprecated Use Asset instead — desks are now Asset rows with isBookable: true */
 export type Desk = Asset
 
+/** A building's working hours, as HH:mm in its own timezone. */
+export interface BookingHours {
+  start: string
+  end: string
+  /** True when bookings outside these hours are rejected. */
+  enforce: boolean
+}
+
 export interface AssetWithStatus extends Omit<Asset, 'bookingStatus'> {
   bookingStatus: AssetBookingStatus
   rawBookingStatus?: BookableStatus
   currentBooking?: Booking & { bookerName?: string }
   bookedBy?: Array<{ userId: string; displayName: string }>
+  /** Times on this day that other people hold. */
+  busySlots?: Array<{ startsAt: string; endsAt: string; bookerName: string | null }>
+  /** Gaps in working hours still bookable. Only filled when busySlots is not empty. */
+  freeSlots?: Array<{ startsAt: string; endsAt: string }>
   zoneColour: string
   zoneName: string
   /** False when this entry came from a secondary (AssetZone) membership rather than the asset's primary zone. */
@@ -165,6 +177,8 @@ export interface AssetWithStatus extends Omit<Asset, 'bookingStatus'> {
   requiresApproval?: boolean
   /** Resolved building IANA timezone (building → org, see #72) — every asset on a floor shares one value. */
   resolvedTimezone?: string
+  /** What "Full Day" means in this building. */
+  workingHours?: BookingHours
 }
 /** @deprecated Use AssetWithStatus instead */
 export type DeskWithStatus = AssetWithStatus
@@ -294,6 +308,8 @@ export interface Booking {
   attendeeCount?: number | null
   checkedInAt?: string | null
   recurringRuleId?: string | null
+  /** Resolved zone → building → org setting: whether moving this booking needs approval. */
+  requiresApproval?: boolean
   approvalExpiresAt?: string | null
   approvedAt?: string | null
   rejectionNote?: string | null

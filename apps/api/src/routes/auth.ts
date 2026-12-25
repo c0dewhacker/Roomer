@@ -10,7 +10,7 @@ import { recordManagerRef, resolveManagerForUser } from '../lib/manager.js'
 import { findOrCreateDepartment } from '../lib/department.js'
 import { signAccessToken, verifyAccessToken, TOKEN_COOKIE, TOKEN_COOKIE_OPTS, TOKEN_MAX_AGE, MAX_SESSION_SECONDS } from '../lib/jwt.js'
 import { blockToken, isTokenBlocked } from '../lib/token-blocklist.js'
-import { reserveLoginAttempt, clearFailedLogins } from '../lib/login-throttle.js'
+import { reserveLoginAttempt, clearFailedLogins, isIpLoginThrottled, recordFailedIpLogin } from '../lib/login-throttle.js'
 import { recordAuditLog } from '../lib/audit.js'
 
 // A valid bcrypt hash (cost 12) of a random string, used to equalise response
@@ -22,8 +22,10 @@ const DUMMY_PASSWORD_HASH = bcryptjs.hashSync('roomer-timing-equaliser', 12)
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.addHook('onRoute', (route) => { route.schema = { tags: ['Auth'], ...route.schema } })
 
-  // POST /auth/login
-  fastify.post('/login', { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  // POST /auth/login. The route limit only caps request volume, because a whole
+  // office can share one IP. Password guessing is limited in the handler, per
+  // account and by failed attempts per IP.
+  fastify.post('/login', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
     const result = loginSchema.safeParse(request.body)
     if (!result.success) {
       return reply.status(400).send({
@@ -32,6 +34,12 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { email, password } = result.data
+
+    if (await isIpLoginThrottled(request.ip)) {
+      return reply.status(429).send({
+        error: { message: 'Too many failed sign-in attempts from this network. Try again later.', code: 'IP_LOGIN_THROTTLED' },
+      })
+    }
 
     // Per-account throttle, independent of the IP-keyed rate limits above —
     // see login-throttle.ts for why those alone aren't enough. Reserve this
@@ -144,6 +152,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
         await bcryptjs.compare(password, DUMMY_PASSWORD_HASH)
         // The throttle was reserved identically for nonexistent and existing
         // accounts before this branch, avoiding an existence side channel.
+        await recordFailedIpLogin(request.ip)
         return reply.status(401).send({
           error: { message: 'Invalid email or password', code: 'INVALID_CREDENTIALS' },
         })
@@ -152,6 +161,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       // Local password auth
       const passwordValid = await bcryptjs.compare(password, user.passwordHash)
       if (!passwordValid) {
+        await recordFailedIpLogin(request.ip)
         return reply.status(401).send({
           error: { message: 'Invalid email or password', code: 'INVALID_CREDENTIALS' },
         })
@@ -231,7 +241,10 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   //     token cannot be kept alive indefinitely.
   //   - Blocklists the old JTI after issuing a new token so the old token cannot
   //     be replayed if intercepted.
-  fastify.post('/refresh', { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } }, async (request, reply) => {
+  //
+  // Needs a valid token, so there is nothing to guess here. The limit is per IP
+  // and every open tab refreshes every 30 minutes, so it has to fit an office.
+  fastify.post('/refresh', { config: { rateLimit: { max: 300, timeWindow: '15 minutes' } } }, async (request, reply) => {
     const token = request.cookies?.[TOKEN_COOKIE]
     if (!token) {
       return reply.status(401).send({ error: { message: 'No token to refresh', code: 'UNAUTHENTICATED' } })

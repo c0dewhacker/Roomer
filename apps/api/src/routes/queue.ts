@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { createQueueEntrySchema, GlobalRole, NotificationType } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
-import { enqueueNotification } from '../lib/queue.js'
+import { cancelQueueEntry, enqueueNotification, offerSlotToNextInQueue } from '../lib/queue.js'
+import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
 import { dispatchWebhook } from '../lib/webhook.js'
 import {
   assertBookable,
@@ -17,6 +18,12 @@ import {
 } from '../lib/booking.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { z } from 'zod'
+
+/** Confirm to the booker, or ask the approvers if the claim still needs sign-off. */
+async function notifyBookingOutcome(booking: { id: string; userId: string; assetId: string; status: string }): Promise<void> {
+  if (booking.status === 'PENDING_APPROVAL') return notifyApprovers(booking)
+  await enqueueNotification({ type: NotificationType.BOOKING_CONFIRMED, userId: booking.userId, bookingId: booking.id })
+}
 
 class QuotaExceededError extends Error {
   constructor(public readonly code: string, message: string) {
@@ -204,59 +211,26 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
       })
     }
 
-    // Cancel + position compaction under the same advisory lock every other
-    // queue-position mutation in this codebase takes (see lockAssetForQueue's
-    // uses in POST / above and promoteNextQueueEntry) — without it, this could
-    // interleave with a concurrent join's position count() or a concurrent
-    // promotion and leave duplicate/skewed position numbers for the asset.
-    const result = await prisma.$transaction(async (tx) => {
-      await lockAssetForQueue(tx, entry.assetId)
-
-      // Guarded on status, not a bare update-by-id — the check above reads
-      // via a plain findUnique before this transaction even starts. This
-      // entry can also be mutated by /assets/:id/make-available's
-      // single-waiter branch, which claims under lockAssetForBooking (a
-      // DIFFERENT advisory lock class than lockAssetForQueue here), so the
-      // lock in this transaction alone doesn't rule out a concurrent claim
-      // landing in between. Without this guard, cancelling here could
-      // overwrite a queue entry that was already CLAIMED into a real
-      // CONFIRMED booking back to CANCELLED, with no error to either side.
-      const claimed = await tx.queueEntry.updateMany({
-        where: { id, status: { in: ['WAITING', 'PROMOTED'] } },
-        data: { status: 'CANCELLED' },
-      })
-      if (claimed.count === 0) return false
-
-      // Compact positions: decrement all WAITING entries for the same asset/period that were behind the cancelled one
-      await tx.queueEntry.updateMany({
-        where: {
-          assetId: entry.assetId,
-          status: 'WAITING',
-          position: { gt: entry.position },
-          wantedStartsAt: { lt: entry.wantedEndsAt },
-          wantedEndsAt: { gt: entry.wantedStartsAt },
-        },
-        data: { position: { decrement: 1 } },
-      })
-
-      await recordAuditLog(tx, {
+    const cancelledFrom = await cancelQueueEntry(id, (tx, from) =>
+      recordAuditLog(tx, {
         actorId: request.user.id,
         action: 'queue_entry.left',
         resourceType: 'QueueEntry',
         resourceId: id,
-        before: { status: entry.status, assetId: entry.assetId, position: entry.position },
+        before: { status: from, assetId: entry.assetId, position: entry.position },
         after: { status: 'CANCELLED' },
         ipAddress: request.ip,
-      }, request.log)
-      return true
-    })
-    if (!result) {
+      }, request.log))
+    if (!cancelledFrom) {
       return reply.status(409).send({
         error: { message: 'Queue entry cannot be cancelled in its current state', code: 'INVALID_STATUS' },
       })
     }
 
     dispatchWebhook('queue.cancelled', { id: entry.id, userId: entry.userId, assetId: entry.assetId }).catch(() => {})
+    if (cancelledFrom === 'PROMOTED') {
+      await offerSlotToNextInQueue(entry.assetId, entry.wantedStartsAt, entry.wantedEndsAt)
+    }
 
     return reply.status(200).send({ data: { ok: true } })
   })
@@ -380,7 +354,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
             assetId: entry.assetId,
             startsAt: entry.wantedStartsAt,
             endsAt: entry.wantedEndsAt,
-            status: 'CONFIRMED',
+            ...(await resolveApprovalGate(tx, entry.assetId)),
           },
         })
       })
@@ -400,11 +374,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
       })
     }
 
-    await enqueueNotification({
-      type: NotificationType.BOOKING_CONFIRMED,
-      userId: entry.userId,
-      bookingId: result.id,
-    })
+    await notifyBookingOutcome(result)
 
     dispatchWebhook('queue.claimed', { id: entry.id, userId: entry.userId, assetId: entry.assetId, bookingId: result.id }).catch(() => {})
     // actorId is the entry's own owner — this endpoint is deliberately
@@ -415,7 +385,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
       action: 'queue_entry.claimed_by_token',
       resourceType: 'Booking',
       resourceId: result.id,
-      after: { assetId: entry.assetId, startsAt: result.startsAt, endsAt: result.endsAt },
+      after: { assetId: entry.assetId, startsAt: result.startsAt, endsAt: result.endsAt, status: result.status },
       ipAddress: request.ip,
     }, request.log)
 
@@ -529,7 +499,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
             assetId: entry.assetId,
             startsAt: entry.wantedStartsAt,
             endsAt: entry.wantedEndsAt,
-            status: 'CONFIRMED',
+            ...(await resolveApprovalGate(tx, entry.assetId)),
           },
         })
       })
@@ -549,11 +519,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
       })
     }
 
-    await enqueueNotification({
-      type: NotificationType.BOOKING_CONFIRMED,
-      userId: request.user.id,
-      bookingId: booking.id,
-    })
+    await notifyBookingOutcome(booking)
 
     dispatchWebhook('queue.claimed', { id: entry.id, userId: entry.userId, assetId: entry.assetId, bookingId: booking.id }).catch(() => {})
     await recordAuditLog(prisma, {
@@ -561,7 +527,7 @@ export async function queueRoutes(fastify: FastifyInstance): Promise<void> {
       action: 'queue_entry.claimed',
       resourceType: 'Booking',
       resourceId: booking.id,
-      after: { assetId: entry.assetId, startsAt: booking.startsAt, endsAt: booking.endsAt },
+      after: { assetId: entry.assetId, startsAt: booking.startsAt, endsAt: booking.endsAt, status: booking.status },
       ipAddress: request.ip,
     }, request.log)
 

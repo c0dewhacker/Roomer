@@ -49,13 +49,16 @@ export default function QueueClaimPage() {
   }
 
   if (state === 'success' && booking) {
+    const pending = booking.status === 'PENDING_APPROVAL'
     return (
       <div className="flex h-screen items-center justify-center p-6">
         <div className="max-w-md w-full text-center space-y-4">
           <CheckCircle className="h-12 w-12 text-green-500 mx-auto" />
-          <h1 className="text-2xl font-bold">Booking confirmed!</h1>
+          <h1 className="text-2xl font-bold">{pending ? 'Desk reserved' : 'Booking confirmed!'}</h1>
           <p className="text-muted-foreground">
-            Your desk has been booked successfully. You'll receive a confirmation email shortly.
+            {pending
+              ? "Bookings for this desk need approval. The slot is held for you, and you'll be notified once it's approved or declined."
+              : "Your desk has been booked successfully. You'll receive a confirmation email shortly."}
           </p>
           <Button onClick={() => navigate('/bookings')} className="w-full">
             View My Bookings

@@ -3,6 +3,7 @@ import type {
   Building,
   Floor,
   AssetWithStatus,
+  BookingHours,
   AssetAssignedUser,
   Booking,
   QueueEntry,
@@ -105,7 +106,7 @@ export const floorsApi = {
     )
   },
   getAvailability: (id: string, date: string) =>
-    api.get<{ data: { floorId: string; date: string; zones: Array<{ id: string; name: string; colour: string; assets: AssetWithStatus[] }>; resolvedTimezone: string } }>(`/floors/${id}/availability?date=${date}`),
+    api.get<{ data: { floorId: string; date: string; zones: Array<{ id: string; name: string; colour: string; assets: AssetWithStatus[] }>; resolvedTimezone: string; workingHours: BookingHours } }>(`/floors/${id}/availability?date=${date}`),
   getManagers: (id: string) =>
     api.get<{ data: Array<{ roleId: string; id: string; displayName: string; email: string }> }>(
       `/floors/${id}/managers`,
@@ -251,7 +252,7 @@ export const assetsApi = {
       `/assets/user-assignments/export${buildingId ? `?buildingId=${encodeURIComponent(buildingId)}` : ''}`,
     ),
   makeAvailable: (assetId: string) =>
-    api.post<{ data: { queued: number; action: 'none' | 'auto_confirmed' | 'promoted'; userId?: string; claimDeadline?: string } }>(`/assets/${assetId}/make-available`),
+    api.post<{ data: { queued: number; action: 'none' | 'auto_confirmed' | 'pending_approval' | 'promoted'; userId?: string; claimDeadline?: string } }>(`/assets/${assetId}/make-available`),
   // Additional zones
   getZones: (id: string) =>
     api.get<{ data: AssetZone[] }>(`/assets/${id}/zones`),
@@ -411,7 +412,8 @@ export const queueApi = {
   join: (body: { assetId: string; wantedStartsAt: string; wantedEndsAt: string; expiresAt: string }) =>
     api.post<{ data: QueueEntry }>('/queue', body),
   leave: (id: string) => api.delete<{ data: { ok: true } }>(`/queue/${id}`),
-  claim: (id: string) => api.post<{ data: Booking }>(`/queue/${id}/claim`),
+  claim: (id: string) =>
+    api.post<{ data: { booking: Booking; queueEntry: { id: string; status: string } } }>(`/queue/${id}/claim`),
   claimByToken: (token: string) =>
     api.post<{ data: { booking: Booking; queueEntry: { id: string; status: string } } }>('/queue/claim-by-token', { token }),
 }

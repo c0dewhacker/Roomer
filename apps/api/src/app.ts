@@ -233,8 +233,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // ─── Global rate limiting ──────────────────────────────────────────────────
   // Apply a broad limit to all routes to protect against scraping and DoS.
-  // The auth sub-context below imposes a tighter limit (20 req/15 min) on
-  // credential-accepting endpoints, which takes precedence for those routes.
+  // The auth sub-context below sets its own limits for sign-in endpoints,
+  // which take precedence for those routes.
   await fastify.register(rateLimit, {
     global: true,
     max: 300,

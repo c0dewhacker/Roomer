@@ -7,7 +7,8 @@ import { enqueueNotification, fanOutFloorAvailable, cancelFutureBookingsForAsset
 import { dispatchWebhook } from '../lib/webhook.js'
 import { lockAssetForBooking, lockAssetForQueue, lockUserForBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isOverlapConstraintViolation, assertBookable, assertUnderBookingQuota, isWithinAdvanceBookingWindow } from '../lib/booking.js'
 import { resolveQrCheckInMode } from '../lib/qr.js'
-import { resolveBuildingTimezone, zonedWallClockToUtc } from '../lib/timezone.js'
+import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
+import { fullDayWindow, resolveBuildingTimezone, zonedWallClockToUtc } from '../lib/timezone.js'
 import { toZonedTime } from 'date-fns-tz'
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
@@ -758,7 +759,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           bookingStatus: true, amenities: true, capacity: true,
           x: true, y: true, width: true, height: true, rotation: true,
           category: { select: { id: true, name: true } },
-          floor: { select: { id: true, name: true, building: { select: { id: true, name: true, timezone: true } } } },
+          floor: { select: { id: true, name: true, building: { select: { id: true, name: true, timezone: true, workingHoursStart: true, workingHoursEnd: true } } } },
           primaryZone: { select: { id: true, name: true } },
           bookings: {
             // PENDING_APPROVAL reserves the slot exactly like CONFIRMED (#74)
@@ -776,7 +777,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
           },
         },
       }),
-      prisma.organisation.findFirst({ select: { defaultTimezone: true } }),
+      prisma.organisation.findFirst({ select: { defaultTimezone: true, workingHoursStart: true, workingHoursEnd: true } }),
     ])
     const candidatesById = new Map(candidates.map((a) => [a.id, a]))
     const heldPlaces = await prisma.ballotEntry.findMany({
@@ -796,8 +797,12 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
       // Precise per-candidate window: this asset's own building's local day
       // (falling back to org default), not the naive global UTC day.
       const tz = asset.floor?.building?.timezone ?? org?.defaultTimezone ?? 'UTC'
-      const assetDayStart = zonedWallClockToUtc(year, month, day, 0, 0, tz)
-      const assetDayEnd = new Date(assetDayStart.getTime() + 24 * 60 * 60 * 1000 - 1)
+      // The same hours the booking form's "Full Day" sends, so a suggestion is
+      // always bookable as offered.
+      const { startsAt: assetDayStart, endsAt: assetDayEnd } = fullDayWindow(year, month, day, tz, {
+        start: asset.floor?.building?.workingHoursStart ?? org?.workingHoursStart ?? '07:00',
+        end: asset.floor?.building?.workingHoursEnd ?? org?.workingHoursEnd ?? '19:00',
+      })
       const hasRealOverlap = asset.bookings.some((b) => b.startsAt < assetDayEnd && b.endsAt > assetDayStart)
       const heldForBallot = heldPlaces.some((place) => place.assetId === assetId && place.booking && place.booking.startsAt < assetDayEnd && place.booking.endsAt > assetDayStart)
       if (hasRealOverlap || heldForBallot) continue
@@ -1080,7 +1085,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
               assetId: id,
               startsAt: first.wantedStartsAt,
               endsAt: first.wantedEndsAt,
-              status: 'CONFIRMED',
+              ...(await resolveApprovalGate(tx, id)),
             },
           })
           return created
@@ -1096,22 +1101,27 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
         return reply.status(409).send({ error: { message: 'Asset is already booked for this period', code: 'ASSET_CONFLICT' } })
       }
 
-      await enqueueNotification({
-        type: NotificationType.BOOKING_CONFIRMED,
-        userId: first.userId,
-        bookingId: booking.id,
-      })
+      const action = booking.status === 'PENDING_APPROVAL' ? 'pending_approval' : 'auto_confirmed'
+      if (action === 'pending_approval') {
+        await notifyApprovers(booking)
+      } else {
+        await enqueueNotification({
+          type: NotificationType.BOOKING_CONFIRMED,
+          userId: first.userId,
+          bookingId: booking.id,
+        })
+      }
       dispatchWebhook('queue.claimed', { id: first.id, userId: first.userId, assetId: id, bookingId: booking.id }).catch(() => {})
       await recordAuditLog(prisma, {
         actorId: request.user.id,
         action: 'asset.made_available',
         resourceType: 'Booking',
         resourceId: booking.id,
-        after: { assetId: id, userId: first.userId, startsAt: booking.startsAt, endsAt: booking.endsAt, outcome: 'auto_confirmed' },
+        after: { assetId: id, userId: first.userId, startsAt: booking.startsAt, endsAt: booking.endsAt, outcome: action },
         ipAddress: request.ip,
       }, request.log)
 
-      return reply.status(200).send({ data: { queued: 1, action: 'auto_confirmed', userId: first.userId } })
+      return reply.status(200).send({ data: { queued: 1, action, userId: first.userId } })
     }
 
     // Multiple waiters — promote first with configurable claim window. Guarded
