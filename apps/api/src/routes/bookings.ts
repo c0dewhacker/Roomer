@@ -2,19 +2,19 @@ import { bookingTransfersRoutes } from './bookings/transfers.js'
 import { bookingSwapsRoutes } from './bookings/swaps.js'
 import { BookingConflictError } from '../lib/booking-update.js'
 import { bookingUpdateRoutes } from './bookings/update.js'
-import { sendGuestBookingInvite } from '../lib/guest-booking.js'
+import { sendGuestBookingCancellation, sendGuestBookingInvite, sendGuestCancellationIfInvited } from '../lib/guest-booking.js'
 import type { FastifyInstance } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { randomUUID } from 'crypto'
 import { prisma } from '../lib/prisma.js'
 import { createBookingSchema, GlobalRole, NotificationType } from '@roomer/shared'
 import { requireAuth } from '../middleware/requireAuth.js'
-import { isFloorManagerForFloor, isBuildingManagerForBuilding, getManagedBuildingIds, getManagedFloorIds, getBuildingAdminUserIds, getFloorManagerUserIds } from '../middleware/requireRole.js'
+import { isFloorManagerForFloor, isBuildingManagerForBuilding, getManagedBuildingIds, getManagedFloorIds } from '../middleware/requireRole.js'
 import { enqueueNotification, fanOutFloorAvailable, promoteNextQueueEntry } from '../lib/queue.js'
 import { dispatchWebhook } from '../lib/webhook.js'
 import { buildBookingIcs } from '../lib/ical.js'
-import { sendEmail, renderGuestBookingCancelled } from '../lib/mailer.js'
-import { assertBookable, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, resolveRequiresApproval } from '../lib/booking.js'
+import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
+import { assertBookable, assertUnderBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isWithinAdvanceBookingWindow, isNotAlreadyElapsed, lockAssetForBooking, lockUserForBookingQuota, isOverlapConstraintViolation, wasRescheduled } from '../lib/booking.js'
 import { resolveBuildingTimezone, localDateStr, zonedWallClockToUtc } from '../lib/timezone.js'
 import { recordAuditLog } from '../lib/audit.js'
 import { declineBallotEntry } from '../lib/ballot.js'
@@ -242,8 +242,8 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
         include: {
           asset: {
             include: {
-              floor: { include: { building: { select: { id: true, name: true, qrCheckInMode: true, timezone: true } } } },
-              primaryZone: { select: { id: true, name: true } },
+              floor: { include: { building: { select: { id: true, name: true, qrCheckInMode: true, timezone: true, requiresApproval: true } } } },
+              primaryZone: { select: { id: true, name: true, requiresApproval: true } },
             },
           },
         },
@@ -255,7 +255,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
       // check-in button (hidden under MANDATORY), and resolvedTimezone (see
       // #72) to render this booking's time in its actual building-local time
       // rather than the viewer's own browser timezone.
-      prisma.organisation.findFirst({ select: { qrCheckInMode: true, defaultTimezone: true } }),
+      prisma.organisation.findFirst({ select: { qrCheckInMode: true, defaultTimezone: true, requiresApproval: true } }),
     ])
 
     // Precise past/upcoming split: is "today" (in *this booking's own*
@@ -271,6 +271,8 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     const data = finalBookings.map((b) => ({
       ...b,
       qrCheckInMode: b.asset.floor?.qrCheckInMode ?? b.asset.floor?.building?.qrCheckInMode ?? org?.qrCheckInMode ?? 'DISABLED',
+      // Lets the edit dialog warn that a move needs approval again.
+      requiresApproval: b.asset.primaryZone?.requiresApproval ?? b.asset.floor?.building?.requiresApproval ?? org?.requiresApproval ?? false,
       resolvedTimezone: b.asset.floor?.building?.timezone ?? org?.defaultTimezone ?? 'UTC',
     }))
 
@@ -322,10 +324,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // count, and the booking_no_overlap DB constraint all treat the two
     // statuses identically) — approval only gates whether it starts life
     // confirmed or waiting on a reviewer, not whether the slot is held.
-    const requiresApproval = await resolveRequiresApproval(prisma, assetId)
-    const approvalWindowHours = requiresApproval
-      ? (await prisma.organisation.findFirst({ select: { approvalWindowHours: true } }))?.approvalWindowHours ?? 24
-      : 0
+    const approval = await resolveApprovalGate(prisma, assetId)
 
     // Minted here (not read back off the created row) because the create
     // response omits guestCheckInToken from the client-facing object below —
@@ -382,8 +381,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
             endsAt,
             notes: notes ?? null,
             attendeeCount,
-            status: requiresApproval ? 'PENDING_APPROVAL' : 'CONFIRMED',
-            approvalExpiresAt: requiresApproval ? new Date(Date.now() + approvalWindowHours * 60 * 60 * 1000) : null,
+            ...approval,
             guestName: guestName ?? null,
             guestEmail: guestEmail ?? null,
             guestCheckInToken,
@@ -421,22 +419,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
       // approve actually confirms it (see POST /:id/approve), so an
       // integration reconciling desk occupancy off that webhook never sees a
       // slot as occupied before a human has actually signed off on it.
-      const floorId = booking.asset.floor?.id
-      const buildingId = booking.asset.floor?.buildingId
-      const [superAdmins, buildingAdminIds, floorManagerIds] = await Promise.all([
-        prisma.user.findMany({ where: { globalRole: 'SUPER_ADMIN', accountStatus: 'ACTIVE' }, select: { id: true } }),
-        buildingId ? getBuildingAdminUserIds(buildingId) : Promise.resolve([]),
-        floorId ? getFloorManagerUserIds(floorId) : Promise.resolve([]),
-      ])
-      const approverIds = [...new Set([...superAdmins.map((a) => a.id), ...buildingAdminIds, ...floorManagerIds])]
-        .filter((id) => id !== request.user.id)
-      for (const userId of approverIds) {
-        await enqueueNotification({
-          type: NotificationType.BOOKING_PENDING_APPROVAL,
-          userId,
-          bookingId: booking.id,
-        })
-      }
+      await notifyApprovers(booking)
     } else {
       await enqueueNotification({
         type: NotificationType.BOOKING_CONFIRMED,
@@ -781,18 +764,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // day, with no explanation.
     if (booking.guestName && booking.guestEmail) {
       const tz = await resolveBuildingTimezone(prisma, booking.asset.floor?.buildingId)
-      const { subject, html, text } = renderGuestBookingCancelled(booking.guestName, booking.user, booking, booking.asset, tz)
-      const icalEvent = {
-        method: 'CANCEL',
-        content: buildBookingIcs({
-          id: booking.id, startsAt: booking.startsAt, endsAt: booking.endsAt,
-          assetName: booking.asset.name, zoneName: booking.asset.primaryZone?.name,
-          floorName: booking.asset.floor?.name, buildingName: booking.asset.floor?.building?.name,
-          sequence: booking.icsSequence + 1,
-          attendeeEmail: booking.guestEmail, attendeeName: booking.guestName,
-        }, 'CANCEL'),
-      }
-      await sendEmail({ to: booking.guestEmail, subject, html, text, icalEvent }).catch(() => {})
+      await sendGuestBookingCancellation({ ...booking, guestName: booking.guestName, guestEmail: booking.guestEmail }, booking.user.displayName, booking.asset, tz)
     }
 
     // Promote next queue entry for overlapping slot
@@ -895,6 +867,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     if (booking.status !== 'PENDING_APPROVAL') {
       return reply.status(409).send({ error: { message: 'Booking is not pending approval', code: 'BOOKING_NOT_PENDING' } })
     }
+    const seriesRuleId = wasRescheduled(booking) ? null : booking.recurringRuleId
     // A standalone booking whose slot has already ended shouldn't be
     // confirmable after the fact (same isNotAlreadyElapsed guard reschedule/
     // transfer/swap already use) — nothing previously stopped an approver
@@ -904,14 +877,14 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     // whole-series decision, so an elapsed occurrence there is instead
     // simply excluded from what gets claimed below, without failing the
     // still-valid rest of the series.
-    if (!booking.recurringRuleId && !isNotAlreadyElapsed(booking.endsAt)) {
+    if (!seriesRuleId && !isNotAlreadyElapsed(booking.endsAt)) {
       return reply.status(409).send({ error: { message: 'This booking has already ended', code: 'ALREADY_ELAPSED' } })
     }
 
     const now = new Date()
-    const affected = booking.recurringRuleId
+    const affected = seriesRuleId
       ? await prisma.booking.findMany({
-          where: { recurringRuleId: booking.recurringRuleId, status: 'PENDING_APPROVAL' },
+          where: { recurringRuleId: seriesRuleId, status: 'PENDING_APPROVAL', icsSequence: 0 },
           select: { id: true, assetId: true, startsAt: true, endsAt: true },
           orderBy: { startsAt: 'asc' },
         })
@@ -955,8 +928,10 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
       orderBy: { startsAt: 'asc' },
     })
 
+    // A rescheduled booking was already announced when it was first confirmed.
+    const approvedEvent = wasRescheduled(booking) ? 'booking.modified' : 'booking.created'
     for (const b of actuallyApproved) {
-      dispatchWebhook('booking.created', { id: b.id, userId: booking.userId, assetId: b.assetId, startsAt: b.startsAt, endsAt: b.endsAt }).catch(() => {})
+      dispatchWebhook(approvedEvent, { id: b.id, userId: booking.userId, assetId: b.assetId, startsAt: b.startsAt, endsAt: b.endsAt }).catch(() => {})
     }
     // One notification for the whole approval decision, referencing the
     // earliest occurrence — same dedup reasoning as recurring creation's
@@ -1008,7 +983,16 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     }
     const booking = await prisma.booking.findUnique({
       where: { id },
-      include: { asset: { select: { floorId: true, floor: { select: { buildingId: true } } } } },
+      include: {
+        asset: {
+          select: {
+            name: true, floorId: true,
+            floor: { select: { buildingId: true, name: true, building: { select: { name: true } } } },
+            primaryZone: { select: { name: true } },
+          },
+        },
+        user: { select: { displayName: true } },
+      },
     })
     if (!booking) {
       return reply.status(404).send({ error: { message: 'Booking not found', code: 'NOT_FOUND' } })
@@ -1020,11 +1004,12 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
     if (booking.status !== 'PENDING_APPROVAL') {
       return reply.status(409).send({ error: { message: 'Booking is not pending approval', code: 'BOOKING_NOT_PENDING' } })
     }
+    const seriesRuleId = wasRescheduled(booking) ? null : booking.recurringRuleId
 
     const note = result.data.note ?? null
-    const affected = booking.recurringRuleId
+    const affected = seriesRuleId
       ? await prisma.booking.findMany({
-          where: { recurringRuleId: booking.recurringRuleId, status: 'PENDING_APPROVAL' },
+          where: { recurringRuleId: seriesRuleId, status: 'PENDING_APPROVAL', icsSequence: 0 },
           select: { id: true, assetId: true, startsAt: true, endsAt: true },
           orderBy: { startsAt: 'asc' },
         })
@@ -1048,8 +1033,8 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
       // the full-cancel path (DELETE /recurring-bookings/:id), the rule
       // itself moves to CANCELLED rather than sitting ACTIVE with zero
       // bookings and no obvious way to tell it was rejected wholesale.
-      if (claimed.count > 0 && booking.recurringRuleId) {
-        await tx.recurringBookingRule.updateMany({ where: { id: booking.recurringRuleId, status: 'ACTIVE' }, data: { status: 'CANCELLED' } })
+      if (claimed.count > 0 && seriesRuleId) {
+        await tx.recurringBookingRule.updateMany({ where: { id: seriesRuleId, status: 'ACTIVE' }, data: { status: 'CANCELLED' } })
       }
       return claimed.count
     })
@@ -1085,6 +1070,7 @@ export async function bookingRoutes(fastify: FastifyInstance): Promise<void> {
       userId: booking.userId,
       bookingId: actuallyRejected[0].id,
     })
+    await sendGuestCancellationIfInvited(booking)
 
     await recordAuditLog(prisma, {
       actorId: request.user.id,

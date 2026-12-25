@@ -1,6 +1,11 @@
 import { env } from '../env.js'
 import { buildBookingIcs } from './ical.js'
-import { sendEmail, renderGuestBookingInvite } from './mailer.js'
+import { wasRescheduled } from './booking.js'
+import { sendEmail, renderGuestBookingCancelled, renderGuestBookingInvite } from './mailer.js'
+import { prisma } from './prisma.js'
+import { resolveBuildingTimezone } from './timezone.js'
+
+type GuestAsset = { name: string; primaryZone?: { name: string } | null; floor?: { name: string; building?: { name: string } | null } | null }
 
 /**
  * Emails the guest a check-in link once their booking is actually CONFIRMED
@@ -24,7 +29,7 @@ export async function sendGuestBookingInvite(booking: {
   guestEmail: string
   guestCheckInToken: string
   icsSequence: number
-}, hostDisplayName: string, asset: { name: string; primaryZone?: { name: string } | null; floor?: { name: string; building?: { name: string } | null } | null }, timeZone = 'UTC'): Promise<void> {
+}, hostDisplayName: string, asset: GuestAsset, timeZone = 'UTC'): Promise<void> {
   const checkInUrl = `${env.APP_URL}/guest-check-in?token=${encodeURIComponent(booking.guestCheckInToken)}`
   const payload = renderGuestBookingInvite(
     booking.guestName,
@@ -48,4 +53,47 @@ export async function sendGuestBookingInvite(booking: {
     }, 'REQUEST'),
   }
   await sendEmail({ to: booking.guestEmail, ...payload, icalEvent }).catch(() => {})
+}
+
+/** Tells a guest their visit is off, with a calendar CANCEL for the invite. */
+export async function sendGuestBookingCancellation(booking: {
+  id: string
+  startsAt: Date
+  endsAt: Date
+  guestName: string
+  guestEmail: string
+  icsSequence: number
+}, hostDisplayName: string, asset: GuestAsset, timeZone = 'UTC'): Promise<void> {
+  const payload = renderGuestBookingCancelled(booking.guestName, { displayName: hostDisplayName }, booking, asset, timeZone)
+  const icalEvent = {
+    method: 'CANCEL',
+    content: buildBookingIcs({
+      id: booking.id, startsAt: booking.startsAt, endsAt: booking.endsAt,
+      assetName: asset.name, zoneName: asset.primaryZone?.name, floorName: asset.floor?.name, buildingName: asset.floor?.building?.name,
+      sequence: booking.icsSequence + 1,
+      attendeeEmail: booking.guestEmail, attendeeName: booking.guestName,
+    }, 'CANCEL'),
+  }
+  await sendEmail({ to: booking.guestEmail, ...payload, icalEvent }).catch(() => {})
+}
+
+/**
+ * For a declined booking request. A guest is only invited once a booking is
+ * confirmed, so a first-time request has nobody to tell. A booking that was
+ * confirmed and then moved left the guest holding an invite.
+ */
+export async function sendGuestCancellationIfInvited(booking: {
+  id: string
+  startsAt: Date
+  endsAt: Date
+  guestName: string | null
+  guestEmail: string | null
+  icsSequence: number
+  user: { displayName: string }
+  asset: GuestAsset & { floor?: { buildingId: string } | null }
+}): Promise<void> {
+  const { guestName, guestEmail } = booking
+  if (!guestName || !guestEmail || !wasRescheduled(booking)) return
+  const tz = await resolveBuildingTimezone(prisma, booking.asset.floor?.buildingId)
+  await sendGuestBookingCancellation({ ...booking, guestName, guestEmail }, booking.user.displayName, booking.asset, tz)
 }

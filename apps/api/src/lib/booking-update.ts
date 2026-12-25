@@ -11,7 +11,7 @@ export class BookingConflictError extends Error {
 export async function updateUnchangedBooking(
   tx: Prisma.TransactionClient,
   snapshot: Booking,
-  args: { data: Prisma.BookingUpdateManyMutationInput; omit: { guestCheckInToken: true } },
+  args: { data: Prisma.BookingUncheckedUpdateManyInput; omit: { guestCheckInToken: true } },
 ) {
   const claimed = await tx.booking.updateMany({
     where: {

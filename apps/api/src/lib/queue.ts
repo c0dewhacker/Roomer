@@ -1,4 +1,5 @@
 import { PgBoss, type Job } from 'pg-boss'
+import type { Prisma } from '@prisma/client'
 import { env } from '../env.js'
 import { prisma } from './prisma.js'
 import { buildBookingIcs } from './ical.js'
@@ -9,7 +10,8 @@ import { pruneLoginThrottle } from './login-throttle.js'
 import { noShowGraceStart } from './no-show.js'
 import { NotificationType } from '@roomer/shared'
 import { dispatchWebhook } from './webhook.js'
-import { lockAssetForQueue } from './booking.js'
+import { lockAssetForQueue, wasRescheduled } from './booking.js'
+import { sendGuestCancellationIfInvited } from './guest-booking.js'
 import { resolveBuildingTimezone, calendarDaysUntil, localDateStr } from './timezone.js'
 import { toZonedTime } from 'date-fns-tz'
 import { getBuildingAdminUserIds } from '../middleware/requireRole.js'
@@ -91,6 +93,15 @@ export async function promoteNextQueueEntry(
 
     return { id: next.id, userId: next.userId, assetId: next.assetId, claimDeadline }
   })
+}
+
+/** Offer a freed slot to the next person waiting, and tell them. */
+export async function offerSlotToNextInQueue(assetId: string, periodStart: Date, periodEnd: Date): Promise<void> {
+  const next = await promoteNextQueueEntry(assetId, periodStart, periodEnd)
+  if (!next) return
+  const claimDeadline = next.claimDeadline.toISOString()
+  await enqueueNotification({ type: NotificationType.QUEUE_PROMOTED, userId: next.userId, queueEntryId: next.id, claimDeadline })
+  dispatchWebhook('queue.promoted', { id: next.id, userId: next.userId, assetId: next.assetId, claimDeadline }).catch(() => {})
 }
 
 type CancellableBooking = {
@@ -290,19 +301,58 @@ export async function cancelQueueEntriesForUser(userId: string): Promise<void> {
   const entries = await prisma.queueEntry.findMany({
     where: { userId, status: { in: ['WAITING', 'PROMOTED'] } },
   })
+  const heldOffers: typeof entries = []
   for (const entry of entries) {
-    await prisma.queueEntry.update({ where: { id: entry.id }, data: { status: 'CANCELLED' } })
-    await prisma.queueEntry.updateMany({
-      where: {
-        assetId: entry.assetId,
-        status: 'WAITING',
-        position: { gt: entry.position },
-        wantedStartsAt: { lt: entry.wantedEndsAt },
-        wantedEndsAt: { gt: entry.wantedStartsAt },
-      },
-      data: { position: { decrement: 1 } },
-    })
+    const cancelledFrom = await cancelQueueEntry(entry.id)
+    if (cancelledFrom === 'PROMOTED') heldOffers.push(entry)
   }
+  // Only once all of this user's entries are gone, so none can be promoted.
+  for (const entry of heldOffers) {
+    await offerSlotToNextInQueue(entry.assetId, entry.wantedStartsAt, entry.wantedEndsAt)
+  }
+}
+
+/**
+ * Cancel one WAITING/PROMOTED entry and close the gap it leaves in the queue.
+ * Returns the status it was cancelled from, or null if it was no longer active.
+ * After cancelling a PROMOTED entry the caller must offer the slot on, or
+ * everyone still waiting is stranded.
+ */
+export async function cancelQueueEntry(
+  id: string,
+  onCancelled?: (tx: Prisma.TransactionClient, from: 'WAITING' | 'PROMOTED') => Promise<void>,
+): Promise<'WAITING' | 'PROMOTED' | null> {
+  const target = await prisma.queueEntry.findUnique({ where: { id }, select: { assetId: true } })
+  if (!target) return null
+  return prisma.$transaction(async (tx) => {
+    // Promotion takes this lock too, so the status read here can only change
+    // through a claim, which the guarded update below then loses to.
+    await lockAssetForQueue(tx, target.assetId)
+    const entry = await tx.queueEntry.findUnique({ where: { id } })
+    if (!entry || (entry.status !== 'WAITING' && entry.status !== 'PROMOTED')) return null
+
+    const cancelled = await tx.queueEntry.updateMany({
+      where: { id, status: entry.status },
+      data: { status: 'CANCELLED', claimToken: null },
+    })
+    if (cancelled.count === 0) return null
+
+    // Promotion already closed the gap for a PROMOTED entry.
+    if (entry.status === 'WAITING') {
+      await tx.queueEntry.updateMany({
+        where: {
+          assetId: entry.assetId,
+          status: 'WAITING',
+          position: { gt: entry.position },
+          wantedStartsAt: { lt: entry.wantedEndsAt },
+          wantedEndsAt: { gt: entry.wantedStartsAt },
+        },
+        data: { position: { decrement: 1 } },
+      })
+    }
+    await onCancelled?.(tx, entry.status)
+    return entry.status
+  })
 }
 
 /**
@@ -1069,6 +1119,18 @@ async function processSendNotification(
       title = `Booking request declined — ${booking.asset.name}`
       body = `Your booking request for ${booking.asset.name} was declined.`
       emailPayload = renderBookingRejected(user, booking, booking.asset, booking.rejectionNote, tz)
+      // A rescheduled booking is already in the booker's calendar.
+      if (wasRescheduled(booking)) {
+        icalEvent = {
+          method: 'CANCEL',
+          content: buildBookingIcs({
+            id: booking.id, startsAt: booking.startsAt, endsAt: booking.endsAt,
+            assetName: booking.asset.name,
+            sequence: booking.icsSequence + 1,
+            attendeeEmail: user.email, attendeeName: user.displayName,
+          }, 'CANCEL'),
+        }
+      }
       templateVars = {
         userName: user.displayName, userEmail: user.email,
         assetName: booking.asset.name,
@@ -1813,18 +1875,18 @@ async function handleExpireClaimDeadlines(): Promise<void> {
  * touched — an unconditional updateMany could otherwise stomp a booking a
  * reviewer just approved back to CANCELLED.
  */
-async function handleAutoRejectPendingApprovals(): Promise<void> {
+export async function handleAutoRejectPendingApprovals(): Promise<void> {
   const now = new Date()
 
   const expired = await prisma.booking.findMany({
     where: { status: 'PENDING_APPROVAL', approvalExpiresAt: { lt: now } },
-    select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true },
+    select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true },
   })
   if (expired.length === 0) return
 
   const stillPending = await prisma.booking.findMany({
     where: { id: { in: expired.map((b) => b.id) }, status: 'PENDING_APPROVAL' },
-    select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true },
+    select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true },
   })
   if (stillPending.length === 0) return
 
@@ -1848,15 +1910,18 @@ async function handleAutoRejectPendingApprovals(): Promise<void> {
     ? stillPending
     : await prisma.booking.findMany({
         where: { id: { in: stillPending.map((b) => b.id) }, status: 'CANCELLED', rejectionNote: AUTO_REJECT_NOTE },
-        select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true },
+        select: { id: true, userId: true, assetId: true, startsAt: true, endsAt: true, recurringRuleId: true, icsSequence: true },
       })
+
+  // A rescheduled occurrence is decided alone, so it must not cancel its series.
+  const seriesRuleId = (b: { recurringRuleId: string | null; icsSequence: number }) => wasRescheduled(b) ? null : b.recurringRuleId
 
   // A recurring series' occurrences all share the same approvalExpiresAt (set
   // once at creation — see POST /recurring-bookings), so a whole rule expires
   // together in the same sweep. Mark it CANCELLED the same way a manual
   // reject does (POST /bookings/:id/reject), rather than leaving it ACTIVE
   // with zero bookings and no obvious reason why.
-  const ruleIds = [...new Set(actuallyRejected.map((b) => b.recurringRuleId).filter((v): v is string => !!v))]
+  const ruleIds = [...new Set(actuallyRejected.map(seriesRuleId).filter((v): v is string => !!v))]
   if (ruleIds.length > 0) {
     await prisma.recurringBookingRule.updateMany({
       where: { id: { in: ruleIds }, status: { not: 'CANCELLED' } },
@@ -1875,7 +1940,7 @@ async function handleAutoRejectPendingApprovals(): Promise<void> {
   // and notify once per group, referencing its earliest occurrence.
   const groups = new Map<string, typeof actuallyRejected>()
   for (const b of actuallyRejected) {
-    const key = b.recurringRuleId ?? `single:${b.id}`
+    const key = seriesRuleId(b) ?? `single:${b.id}`
     const group = groups.get(key)
     if (group) group.push(b)
     else groups.set(key, [b])
@@ -1888,6 +1953,20 @@ async function handleAutoRejectPendingApprovals(): Promise<void> {
       bookingId: group[0].id,
     })
   }
+
+  const invitedGuests = await prisma.booking.findMany({
+    where: { id: { in: actuallyRejected.filter(wasRescheduled).map((b) => b.id) }, guestEmail: { not: null } },
+    include: {
+      user: { select: { displayName: true } },
+      asset: {
+        select: {
+          name: true, primaryZone: { select: { name: true } },
+          floor: { select: { buildingId: true, name: true, building: { select: { name: true } } } },
+        },
+      },
+    },
+  })
+  for (const b of invitedGuests) await sendGuestCancellationIfInvited(b)
 
   // Release each freed slot — promote the next queued entry and fan out to
   // floor subscribers, same as any other booking cancellation.

@@ -7,6 +7,7 @@ import { enqueueNotification, fanOutFloorAvailable, cancelFutureBookingsForAsset
 import { dispatchWebhook } from '../lib/webhook.js'
 import { lockAssetForBooking, lockAssetForQueue, lockUserForBookingQuota, hasBlockingOverlap, checkZoneGroupOverlap, isOverlapConstraintViolation, assertBookable, assertUnderBookingQuota, isWithinAdvanceBookingWindow } from '../lib/booking.js'
 import { resolveQrCheckInMode } from '../lib/qr.js'
+import { notifyApprovers, resolveApprovalGate } from '../lib/approval.js'
 import { fullDayWindow, resolveBuildingTimezone, zonedWallClockToUtc } from '../lib/timezone.js'
 import { toZonedTime } from 'date-fns-tz'
 import { randomUUID } from 'crypto'
@@ -1084,7 +1085,7 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
               assetId: id,
               startsAt: first.wantedStartsAt,
               endsAt: first.wantedEndsAt,
-              status: 'CONFIRMED',
+              ...(await resolveApprovalGate(tx, id)),
             },
           })
           return created
@@ -1100,22 +1101,27 @@ export async function assetRoutes(fastify: FastifyInstance): Promise<void> {
         return reply.status(409).send({ error: { message: 'Asset is already booked for this period', code: 'ASSET_CONFLICT' } })
       }
 
-      await enqueueNotification({
-        type: NotificationType.BOOKING_CONFIRMED,
-        userId: first.userId,
-        bookingId: booking.id,
-      })
+      const action = booking.status === 'PENDING_APPROVAL' ? 'pending_approval' : 'auto_confirmed'
+      if (action === 'pending_approval') {
+        await notifyApprovers(booking)
+      } else {
+        await enqueueNotification({
+          type: NotificationType.BOOKING_CONFIRMED,
+          userId: first.userId,
+          bookingId: booking.id,
+        })
+      }
       dispatchWebhook('queue.claimed', { id: first.id, userId: first.userId, assetId: id, bookingId: booking.id }).catch(() => {})
       await recordAuditLog(prisma, {
         actorId: request.user.id,
         action: 'asset.made_available',
         resourceType: 'Booking',
         resourceId: booking.id,
-        after: { assetId: id, userId: first.userId, startsAt: booking.startsAt, endsAt: booking.endsAt, outcome: 'auto_confirmed' },
+        after: { assetId: id, userId: first.userId, startsAt: booking.startsAt, endsAt: booking.endsAt, outcome: action },
         ipAddress: request.ip,
       }, request.log)
 
-      return reply.status(200).send({ data: { queued: 1, action: 'auto_confirmed', userId: first.userId } })
+      return reply.status(200).send({ data: { queued: 1, action, userId: first.userId } })
     }
 
     // Multiple waiters — promote first with configurable claim window. Guarded

@@ -304,6 +304,8 @@ export interface Booking {
   attendeeCount?: number | null
   checkedInAt?: string | null
   recurringRuleId?: string | null
+  /** Resolved zone → building → org setting: whether moving this booking needs approval. */
+  requiresApproval?: boolean
   approvalExpiresAt?: string | null
   approvedAt?: string | null
   rejectionNote?: string | null
