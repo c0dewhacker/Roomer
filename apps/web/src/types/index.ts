@@ -4,7 +4,7 @@ export type BookableStatus = 'OPEN' | 'RESTRICTED' | 'ASSIGNED' | 'DISABLED'
 export type DeskStatus = BookableStatus
 export type BookingStatus = 'CONFIRMED' | 'BALLOT_OFFERED' | 'CANCELLED' | 'COMPLETED' | 'PENDING_APPROVAL'
 export type QueueEntryStatus = 'WAITING' | 'PROMOTED' | 'CLAIMED' | 'EXPIRED' | 'CANCELLED'
-export type AssetBookingStatus = 'available' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
+export type AssetBookingStatus = 'available' | 'partial' | 'mine' | 'mine_pending' | 'booked' | 'restricted' | 'assigned' | 'disabled' | 'queued' | 'promoted' | 'zone_conflict'
 /** @deprecated Use AssetBookingStatus instead */
 export type DeskBookingStatus = AssetBookingStatus
 export type ResourceRoleType = 'FLOOR_MANAGER' | 'BUILDING_ADMIN'
@@ -163,6 +163,10 @@ export interface AssetWithStatus extends Omit<Asset, 'bookingStatus'> {
   rawBookingStatus?: BookableStatus
   currentBooking?: Booking & { bookerName?: string }
   bookedBy?: Array<{ userId: string; displayName: string }>
+  /** Times on this day that other people hold. */
+  busySlots?: Array<{ startsAt: string; endsAt: string; bookerName: string | null }>
+  /** Gaps in working hours still bookable. Only filled when busySlots is not empty. */
+  freeSlots?: Array<{ startsAt: string; endsAt: string }>
   zoneColour: string
   zoneName: string
   /** False when this entry came from a secondary (AssetZone) membership rather than the asset's primary zone. */

@@ -176,3 +176,36 @@ test('the no-show sweep spares a booking made after its start time', async () =>
     await prisma.asset.delete({ where: { id: other.id } })
   } finally { await office.cleanUp() }
 })
+
+test('a part-booked desk is offered for its free hours, a fully booked one is not', async () => {
+  const office = await createOffice(['admin', 'other', 'viewer'], { building: { workingHoursStart: '07:00', workingHoursEnd: '19:00' } })
+  try {
+    const date = nextWeek('00:00').toISOString().slice(0, 10)
+    const view = async (name: 'other' | 'viewer') => {
+      const res = await office.as(name, 'GET', `/floors/${office.floor.id}/availability?date=${date}`)
+      assert.equal(res.status, 200, JSON.stringify(res.body))
+      assert.deepEqual([res.body.data.workingHours.start, res.body.data.workingHours.end], ['07:00', '19:00'])
+      return res.body.data.zones[0].assets[0]
+    }
+    assert.equal((await view('viewer')).bookingStatus, 'available')
+
+    await prisma.booking.create({
+      data: { userId: office.users.other.id, assetId: office.desk.id, startsAt: nextWeek('07:00'), endsAt: nextWeek('13:00') },
+    })
+    const partly = await view('viewer')
+    assert.equal(partly.bookingStatus, 'partial')
+    assert.deepEqual(partly.freeSlots, [{ startsAt: nextWeek('13:00').toISOString(), endsAt: nextWeek('19:00').toISOString() }])
+    assert.equal((await view('other')).bookingStatus, 'mine')
+    const booked = await office.as('viewer', 'POST', '/bookings', { assetId: office.desk.id, ...partly.freeSlots[0] })
+    assert.equal(booked.status, 201, JSON.stringify(booked.body))
+
+    // Someone who may not book the desk at all is not shown free hours.
+    await prisma.booking.delete({ where: { id: booked.body.data.id } })
+    await prisma.asset.update({ where: { id: office.desk.id }, data: { bookingStatus: 'RESTRICTED' } })
+    assert.equal((await view('viewer')).bookingStatus, 'booked')
+
+    await prisma.asset.update({ where: { id: office.desk.id }, data: { bookingStatus: 'OPEN' } })
+    await prisma.booking.updateMany({ where: { assetId: office.desk.id }, data: { endsAt: nextWeek('19:00') } })
+    assert.equal((await view('viewer')).bookingStatus, 'booked')
+  } finally { await office.cleanUp() }
+})

@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { Monitor } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Badge } from '@/components/ui/badge'
+import { formatTimeRange } from '@/lib/utils'
 import type { AssetWithStatus } from '@/types'
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -20,6 +21,7 @@ const CATEGORY_ICONS: Record<string, string> = {
 
 const STATUS_BG: Record<string, string> = {
   available:    'bg-green-500 hover:bg-green-600',
+  partial:      'bg-linear-to-r from-green-500 from-50% to-red-400 to-50%',
   mine:         'bg-blue-500 hover:bg-blue-600',
   mine_pending: 'bg-amber-500 hover:bg-amber-600',
   booked:       'bg-red-400 hover:bg-red-500',
@@ -33,6 +35,7 @@ const STATUS_BG: Record<string, string> = {
 
 const STATUS_DOT: Record<string, string> = {
   available:    'bg-green-500',
+  partial:      'bg-linear-to-r from-green-500 from-50% to-red-400 to-50%',
   mine:         'bg-blue-500',
   mine_pending: 'bg-amber-500',
   booked:       'bg-red-400',
@@ -46,6 +49,7 @@ const STATUS_DOT: Record<string, string> = {
 
 const STATUS_LABEL: Record<string, string> = {
   available:    'Available',
+  partial:      'Part booked',
   mine:         'Your booking',
   mine_pending: 'Pending approval',
   booked:       'Booked',
@@ -266,6 +270,15 @@ export const DeskMarker = memo(function DeskMarker({
                 <p className="text-xs text-muted-foreground">
                   Booked by:{' '}
                   <span className="text-foreground font-medium">{desk.currentBooking.bookerName}</span>
+                </p>
+              )}
+
+              {desk.bookingStatus === 'partial' && (
+                <p className="text-xs text-muted-foreground">
+                  Free:{' '}
+                  <span className="text-foreground font-medium">
+                    {(desk.freeSlots ?? []).map((s) => formatTimeRange(s, desk.resolvedTimezone)).join(', ')}
+                  </span>
                 </p>
               )}
 
