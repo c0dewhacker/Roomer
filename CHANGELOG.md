@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.5.2](https://github.com/c0dewhacker/Roomer/compare/v1.5.1...v1.5.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **admin:** report conflicts clearly, clear asset tags and hand out import passwords ([a893668](https://github.com/c0dewhacker/Roomer/commit/a89366832d934e514255202fea6e71799445e800))
+* **auth:** restore OIDC sign-in ([c1a26fd](https://github.com/c0dewhacker/Roomer/commit/c1a26fd11ebdac97496c0a46dfff53507f21ec4f))
+* **auth:** stop one office locking itself out of sign-in ([922c0d3](https://github.com/c0dewhacker/Roomer/commit/922c0d3e21a417cddb54522639736e9f23b2948d))
+* **ballots:** skip blocked accounts, respect zone groups and close at local midnight ([28a1de9](https://github.com/c0dewhacker/Roomer/commit/28a1de9e0c85b1688bd71276c33c131fe875a90e))
+* **bookings:** apply approval to waitlist claims and reschedules ([d5cacc8](https://github.com/c0dewhacker/Roomer/commit/d5cacc8db221f1ad0e170bc58b05d13099acc696))
+* **bookings:** enforce the booking limits that could be bypassed ([d44b0ee](https://github.com/c0dewhacker/Roomer/commit/d44b0eefe7c346c09f30554e483a8bd8a76f3499))
+* **bookings:** make Full Day follow the building's working hours ([aea5d0f](https://github.com/c0dewhacker/Roomer/commit/aea5d0fe1a73e4755606f1a3005d197e2f095f54))
+* **compose:** default APP_ORIGIN to the port the web app is on ([14a962c](https://github.com/c0dewhacker/Roomer/commit/14a962cdad7b6f2e47363dc9aa1d1d3666eae9bf))
+* **compose:** require a database password and generate the admin password ([55a19e5](https://github.com/c0dewhacker/Roomer/commit/55a19e5cccac91bea6cffdcfe1bdd1e654bf25cb))
+* correct booking, approval, waitlist and sign-in limit bugs ([d963efb](https://github.com/c0dewhacker/Roomer/commit/d963efbb10fd7f3e1e689831474642f033f4bbe9))
+* **deps:** patch vulnerable mysql2 and semver ([70a1c9f](https://github.com/c0dewhacker/Roomer/commit/70a1c9f98350ede502eab124b2accf0211873a8a))
+* **deps:** patch vulnerable mysql2 and semver ([a912c13](https://github.com/c0dewhacker/Roomer/commit/a912c131ccf64232e01b6a7adc35d74b2260efd5))
+* **floors:** show part-booked desks as bookable for their free hours ([21ae0cf](https://github.com/c0dewhacker/Roomer/commit/21ae0cf4bb42380e317d5bd6163d5eaf7f9f4259))
+* **ldap:** apply Use TLS to ldap:// addresses with STARTTLS ([24cdece](https://github.com/c0dewhacker/Roomer/commit/24cdece4406617dfce6030e2861bd4aebc7a3337))
+* medium-severity quality findings ([daf3938](https://github.com/c0dewhacker/Roomer/commit/daf3938b7df505491b8ad86bec000adae6cd87d1))
+* **provisioning:** page the directory sync and support group renames and PUT ([5fdf4c0](https://github.com/c0dewhacker/Roomer/commit/5fdf4c0e5773586ccae29e0eb2af37d8260d2c60))
+* **reports:** count finished bookings weekly and measure the trend in hours ([5c3ebe2](https://github.com/c0dewhacker/Roomer/commit/5c3ebe26816114b3f53765af64d135d7e253e28c))
+* restore OIDC sign-in and tighten LDAP and Compose defaults ([4e0d5c0](https://github.com/c0dewhacker/Roomer/commit/4e0d5c08cfd33a991ec28f536ded4296b2e1a495))
+* **web:** fit the floor toolbar on every screen and name desks by their name ([b6a70f0](https://github.com/c0dewhacker/Roomer/commit/b6a70f0b9018cb230bb55e4a27f9bf50e26a08b2))
+
 ## [1.5.1](https://github.com/c0dewhacker/Roomer/compare/v1.5.0...v1.5.1) (2026-12-12)
 
 
