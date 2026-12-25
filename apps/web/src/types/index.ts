@@ -134,6 +134,8 @@ export interface Asset {
   capacity?: number | null
   primaryZoneId?: string
   floorId?: string
+  /** Set by the admin asset list, so building admins can be matched to their assets. */
+  floor?: { buildingId: string } | null
   x?: number
   y?: number
   width?: number

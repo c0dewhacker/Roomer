@@ -87,7 +87,7 @@ function EditBookingDialog({
         body: {
           startsAt: startChanged ? fromDatetimeLocalValue(startsAt, timeZone).toISOString() : undefined,
           endsAt: endChanged ? fromDatetimeLocalValue(endsAt, timeZone).toISOString() : undefined,
-          notes: notes || undefined,
+          notes: notes.trim() ? notes : null,
         },
       },
       { onSuccess: onClose },
@@ -886,7 +886,7 @@ function RecurringRuleCard({ rule }: { rule: RecurringBookingRule }) {
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const assetLabel = rule.asset?.bookingLabel ?? rule.asset?.name ?? 'Unknown asset'
+  const assetLabel = rule.asset?.name ?? 'Unknown asset'
   const location = [rule.asset?.floor?.building.name, rule.asset?.floor?.name].filter(Boolean).join(' › ')
   const upcomingCount = rule.bookings?.length ?? rule._count?.bookings ?? 0
   // startTime/endTime/dayOfWeek are stored (and sent by DeskPanel's
