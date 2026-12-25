@@ -53,14 +53,14 @@ The fastest way to run Roomer is with the pre-built Docker images.
 ```env
 ROOMER_SESSION_SECRET=<run: openssl rand -hex 32>
 ROOMER_ENCRYPTION_KEY=<run: openssl rand -hex 32>
+POSTGRES_PASSWORD=<run: openssl rand -hex 32>
 APP_ORIGIN=http://localhost
 ROOMER_COOKIE_SECURE=false
 WEB_PORT=80
 ROOMER_EMAIL_FROM=noreply@roomer.local
 
-# Admin account credentials (see "Seeding" below)
+# Admin account. A random password is generated and logged on first start.
 ROOMER_SEED_ADMIN_EMAIL=admin@roomer.local
-ROOMER_SEED_ADMIN_PASSWORD=changeme
 ```
 
 **2. Start everything:**
@@ -77,7 +77,7 @@ The web app will be at `http://localhost` (or `WEB_PORT` if changed). The API co
 docker compose logs api | grep "seed"
 ```
 
-If `SEED_ADMIN_PASSWORD` is not set, a random password is generated and logged there. Set it in your `.env` to use a known password.
+To choose the password yourself, set `ROOMER_SEED_ADMIN_PASSWORD` in your `.env` before the first start.
 
 **3. (Optional) Seed demo buildings and desks:**
 
@@ -97,6 +97,7 @@ All API variables use the `ROOMER_` prefix in the root `.env`. Unprefixed names 
 |---|---|---|
 | `ROOMER_SESSION_SECRET` | — | **Required.** 32+ character random string. Generate with `openssl rand -hex 32`. |
 | `ROOMER_ENCRYPTION_KEY` | — | **Required.** 64 hex-char AES-256 key for encrypting auth provider secrets at rest. Generate with `openssl rand -hex 32`. |
+| `POSTGRES_PASSWORD` | — | **Required.** Password for the bundled database. Use letters and digits only, for example from `openssl rand -hex 32`. Existing installs: see [Database password](#database-password). |
 | `APP_ORIGIN` | `http://localhost` | Public URL used for `CORS_ORIGIN` and `APP_URL` on the API container. |
 | `ROOMER_COOKIE_SECURE` | `true` | Set to `false` only for plain HTTP testing. |
 | `WEB_PORT` | `8999` | Host port for the web container. |
@@ -105,6 +106,23 @@ All API variables use the `ROOMER_` prefix in the root `.env`. Unprefixed names 
 | `ROOMER_SEED_ADMIN_PASSWORD` | *(random)* | Password for the super-admin account. If unset, a random password is generated and printed to the API container logs. |
 | `ROOMER_SEED_DEMO_DATA` | `false` | Set to `true` to seed demo buildings, floors, desks and a test user on first start. |
 | `ROOMER_SEED_USER_PASSWORD` | *(random)* | Password for the demo test user (`user@roomer.local`). Only used when `ROOMER_SEED_DEMO_DATA=true`. |
+
+### Database password
+
+`POSTGRES_PASSWORD` used to default to `roomer`, and the database port was open to the network. Compose now requires the variable and publishes port 5435 on `127.0.0.1` only.
+
+Postgres reads the variable only when it creates an empty database, so an existing install must change the password inside the database too. **Before upgrading**, while the old version is still running:
+
+1. Generate a password with `openssl rand -hex 32`.
+2. Set it in the database (use your own names if you changed `POSTGRES_USER` or `POSTGRES_DB`):
+
+   ```bash
+   docker compose exec postgres psql -U roomer -d roomer -c "ALTER USER roomer PASSWORD '<new password>'"
+   ```
+
+3. Put the same value in `.env` as `POSTGRES_PASSWORD`, then run `docker compose up -d` with the new compose file.
+
+If you connect to the database from another machine, use an SSH tunnel to port 5435.
 
 ### Build from source
 
@@ -162,7 +180,7 @@ This starts PostgreSQL and [Mailpit](https://mailpit.axllent.org) (local SMTP ca
 
 | Service | URL | Notes |
 |---|---|---|
-| PostgreSQL | `localhost:5435` | User/pass/db: `roomer` |
+| PostgreSQL | `localhost:5435` | User and database `roomer`, password from `POSTGRES_PASSWORD` in the root `.env` |
 | Mailpit SMTP | `localhost:1025` | Dev email relay |
 | Mailpit Web | `http://localhost:8025` | View outbound email |
 
@@ -172,7 +190,7 @@ Create `apps/api/.env`:
 
 ```env
 # Required
-DATABASE_URL=postgresql://roomer:roomer@localhost:5435/roomer
+DATABASE_URL=postgresql://roomer:<POSTGRES_PASSWORD>@localhost:5435/roomer
 SESSION_SECRET=<openssl rand -hex 32>
 # AES-256-GCM key for encrypting auth provider secrets (OIDC/LDAP/SAML)
 ROOMER_ENCRYPTION_KEY=<openssl rand -hex 32>

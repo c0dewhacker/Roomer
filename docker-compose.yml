@@ -7,10 +7,13 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-roomer}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-roomer}
+      # Required, no default on purpose. Postgres only reads this when it creates
+      # an empty database; to change it later, see "Database password" in the README.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD. New install - generate with openssl rand -hex 32. Existing install - see Database password in the README}
       POSTGRES_DB: ${POSTGRES_DB:-roomer}
     ports:
-      - "5435:5432"
+      # This machine only. The API reaches Postgres over the compose network.
+      - "127.0.0.1:5435:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -36,7 +39,7 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      ROOMER_DATABASE_URL: postgresql://${POSTGRES_USER:-roomer}:${POSTGRES_PASSWORD:-roomer}@postgres:5432/${POSTGRES_DB:-roomer}
+      ROOMER_DATABASE_URL: postgresql://${POSTGRES_USER:-roomer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-roomer}
       # Required — generate with: openssl rand -hex 32
       # No insecure fallback here on purpose: the API itself now also refuses
       # to start with a low-entropy/placeholder value (see apps/api/src/env.ts),
